@@ -1,3 +1,10 @@
+## [1.2.41](https://github.com/martynvdijke/meetup/compare/v1.2.40...v1.2.41) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** update module modernc.org/sqlite to v1.64.0 ([bd1bea3](https://github.com/martynvdijke/meetup/commit/bd1bea31baa8e7fa759a87cf004ff1f0f36b481b))
+
 ## [1.2.40](https://github.com/martynvdijke/meetup/compare/v1.2.39...v1.2.40) (2026-12-01)
 
 ## [1.2.39](https://github.com/martynvdijke/meetup/compare/v1.2.38...v1.2.39) (2026-11-27)
