@@ -38,7 +38,7 @@ import (
 var staticFiles embed.FS
 
 // Version is bumped by semantic-release.
-var Version = "1.2.41"
+var Version = "1.2.42"
 
 func main() {
 	port := getEnv("PORT", "6280")
