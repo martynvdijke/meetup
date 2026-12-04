@@ -16,7 +16,7 @@ COPY --from=css /app/static/tailwind.css ./static/tailwind.css
 RUN CGO_ENABLED=0 go build -o meetup .
 
 # Stage 3: Runtime
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache wget
 WORKDIR /app
 COPY --from=builder /build/meetup .
