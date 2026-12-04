@@ -1,3 +1,10 @@
+## [1.2.43](https://github.com/martynvdijke/meetup/compare/v1.2.42...v1.2.43) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update all non-major dependencies ([#51](https://github.com/martynvdijke/meetup/issues/51)) ([9c80c63](https://github.com/martynvdijke/meetup/commit/9c80c635e42fdca74f604a7e41264eb1e401a123))
+
 ## [1.2.42](https://github.com/martynvdijke/meetup/compare/v1.2.41...v1.2.42) (2026-12-02)
 
 ## [1.2.41](https://github.com/martynvdijke/meetup/compare/v1.2.40...v1.2.41) (2026-12-01)
