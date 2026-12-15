@@ -65,7 +65,6 @@
     Object.keys(panels).forEach(function(k){
       if(panels[k]) panels[k].classList.toggle('hidden', k!==name);
     });
-    try{ localStorage.setItem('meetup_tab', name); }catch(e){}
   }
   tabs.forEach(function(b){
     b.addEventListener('click', function(){ selectTab(b.getAttribute('data-tab')); });
@@ -79,8 +78,9 @@
       }
     });
   });
-  // restore tab if any
-  try{ var saved=localStorage.getItem('meetup_tab'); if(saved && panels[saved]) selectTab(saved); }catch(e){}
+  // Always start on Live so a previously visited section (e.g. a closed
+  // feedback form) never hides the live questions when joining an event.
+  selectTab('live');
 
   // helpers for rendering
   function renderEvent(evt){
@@ -393,72 +393,108 @@
   // Builds an input control for a question, used by the feedback form and
   // anywhere else a value must be collected before submission.
   function buildFeedbackControl(q, inputId){
-    var el=document.createElement('div'); el.style.display='grid'; el.style.gap='8px';
+    var fs=document.createElement('fieldset');
+    fs.className='choice-group';
+    var legend=document.createElement('legend');
+    legend.textContent=q.prompt;
+    fs.appendChild(legend);
     var i;
+
     if(q.kind==='rating'){
-      var stars=document.createElement('div'); stars.className='stars'; stars.setAttribute('role','group'); stars.setAttribute('aria-label', q.prompt);
-      var rhidden=document.createElement('input'); rhidden.type='hidden'; rhidden.id=inputId;
+      var stars=document.createElement('div'); stars.className='stars';
+      var inputs=[];
       for(i=1;i<=5;i++){
         (function(val){
-          var b=document.createElement('button'); b.type='button'; b.className='star'; b.textContent=String(val); b.setAttribute('aria-label', val+' of 5');
-          b.addEventListener('click', function(){
-            rhidden.value=String(val);
-            Array.prototype.forEach.call(stars.querySelectorAll('.star'), function(s, idx){ s.classList.toggle('active', idx < val); });
+          var lab=document.createElement('label'); lab.className='star';
+          var inp=document.createElement('input'); inp.type='radio'; inp.className='sr-only'; inp.name=inputId; inp.value=String(val); inp.setAttribute('aria-label', val+' of 5');
+          var sp=document.createElement('span'); sp.textContent=String(val);
+          lab.appendChild(inp); lab.appendChild(sp);
+          inp.addEventListener('change', function(){
+            Array.prototype.forEach.call(stars.querySelectorAll('.star'), function(star, idx){ star.classList.toggle('active', idx < val); });
           });
-          stars.appendChild(b);
+          inputs.push(inp);
+          stars.appendChild(lab);
         })(i);
       }
-      el.appendChild(stars); el.appendChild(rhidden);
-      return { el:el, read:function(){return rhidden.value;}, clear:function(){ rhidden.value=''; Array.prototype.forEach.call(stars.querySelectorAll('.star'), function(s){s.classList.remove('active');}); } };
+      fs.appendChild(stars);
+      return {
+        el:fs,
+        read:function(){ var c=stars.querySelector('input[type=radio]:checked'); return c?c.value:''; },
+        clear:function(){
+          inputs.forEach(function(x){ x.checked=false; });
+          Array.prototype.forEach.call(stars.querySelectorAll('.star'), function(star){ star.classList.remove('active'); });
+        }
+      };
     }
+
     if(q.kind==='yesno' || q.kind==='poll'){
       var opts = q.kind==='yesno' ? ['Yes','No'] : (q.options||[]);
-      var bhidden=document.createElement('input'); bhidden.type='hidden'; bhidden.id=inputId;
       var grid=document.createElement('div'); grid.style.display='grid'; grid.style.gap='8px';
-      opts.forEach(function(opt){
-        var b=document.createElement('button'); b.type='button'; b.className='option-btn'; b.textContent=opt;
-        b.addEventListener('click', function(){
-          bhidden.value = q.kind==='yesno' ? opt.toLowerCase() : opt;
-          Array.prototype.forEach.call(grid.querySelectorAll('button'), function(x){ x.classList.toggle('selected', x===b); });
+      opts.forEach(function(opt, idx){
+        var lab=document.createElement('label'); lab.className='option-btn'; lab.style.cssText='display:flex;gap:10px;align-items:center;cursor:pointer';
+        var inp=document.createElement('input'); inp.type='radio'; inp.className='sr-only'; inp.name=inputId; inp.id=inputId+'-'+idx; inp.value = q.kind==='yesno' ? opt.toLowerCase() : opt;
+        var sp=document.createElement('span'); sp.textContent=opt;
+        lab.appendChild(inp); lab.appendChild(sp);
+        inp.addEventListener('change', function(){
+          Array.prototype.forEach.call(grid.querySelectorAll('label.option-btn'), function(x){ x.classList.toggle('selected', x===lab); });
         });
-        grid.appendChild(b);
+        grid.appendChild(lab);
       });
-      el.appendChild(grid); el.appendChild(bhidden);
-      return { el:el, read:function(){return bhidden.value;}, clear:function(){ bhidden.value=''; Array.prototype.forEach.call(grid.querySelectorAll('button'), function(x){x.classList.remove('active');}); } };
+      fs.appendChild(grid);
+      return {
+        el:fs,
+        read:function(){ var c=grid.querySelector('input[type=radio]:checked'); return c?c.value:''; },
+        clear:function(){
+          Array.prototype.forEach.call(grid.querySelectorAll('input[type=radio]'), function(x){ x.checked=false; });
+          Array.prototype.forEach.call(grid.querySelectorAll('label.option-btn'), function(x){ x.classList.remove('selected'); });
+        }
+      };
     }
+
     if(q.kind==='nps'){
-      var nhidden=document.createElement('input'); nhidden.type='hidden'; nhidden.id=inputId;
       var nrow=document.createElement('div'); nrow.style.cssText='display:flex;flex-wrap:wrap;gap:6px';
       for(i=0;i<=10;i++){
         (function(val){
-          var b=document.createElement('button'); b.type='button'; b.className='option-btn'; b.style.cssText='min-width:42px;padding:8px 4px'; b.textContent=String(val);
-          b.addEventListener('click', function(){
-            nhidden.value=String(val);
-            Array.prototype.forEach.call(nrow.querySelectorAll('button'), function(x){ x.classList.toggle('selected', x===b); });
+          var lab=document.createElement('label'); lab.className='option-btn'; lab.style.cssText='min-width:44px;padding:8px 6px;text-align:center;display:flex;align-items:center;justify-content:center';
+          var inp=document.createElement('input'); inp.type='radio'; inp.className='sr-only'; inp.name=inputId; inp.id=inputId+'-'+val; inp.value=String(val); inp.setAttribute('aria-label','Score '+val+' out of 10');
+          var sp=document.createElement('span'); sp.textContent=String(val);
+          lab.appendChild(inp); lab.appendChild(sp);
+          inp.addEventListener('change', function(){
+            Array.prototype.forEach.call(nrow.querySelectorAll('label.option-btn'), function(x){ x.classList.toggle('selected', x===lab); });
           });
-          nrow.appendChild(b);
+          nrow.appendChild(lab);
         })(i);
       }
-      el.appendChild(nrow); el.appendChild(nhidden);
-      return { el:el, read:function(){return nhidden.value;}, clear:function(){ nhidden.value=''; Array.prototype.forEach.call(nrow.querySelectorAll('button'), function(x){x.classList.remove('active');}); } };
+      fs.appendChild(nrow);
+      return {
+        el:fs,
+        read:function(){ var c=nrow.querySelector('input[type=radio]:checked'); return c?c.value:''; },
+        clear:function(){
+          Array.prototype.forEach.call(nrow.querySelectorAll('input[type=radio]'), function(x){ x.checked=false; });
+          Array.prototype.forEach.call(nrow.querySelectorAll('label.option-btn'), function(x){ x.classList.remove('selected'); });
+        }
+      };
     }
+
     if(q.kind==='multi'){
       var boxes=[];
-      (q.options||[]).forEach(function(opt){
+      (q.options||[]).forEach(function(opt, idx){
         var lab=document.createElement('label'); lab.className='option-btn'; lab.style.cssText='display:flex;gap:10px;align-items:center;cursor:pointer';
-        var cb=document.createElement('input'); cb.type='checkbox'; cb.value=opt;
+        var cb=document.createElement('input'); cb.type='checkbox'; cb.name=inputId; cb.id=inputId+'-'+idx; cb.value=opt; cb.style.accentColor='#7C6BFF';
         var sp=document.createElement('span'); sp.textContent=opt;
-        lab.appendChild(cb); lab.appendChild(sp); boxes.push(cb); el.appendChild(lab);
+        lab.appendChild(cb); lab.appendChild(sp); boxes.push(cb); fs.appendChild(lab);
       });
       return {
-        el:el,
+        el:fs,
         read:function(){ return JSON.stringify(boxes.filter(function(c){return c.checked}).map(function(c){return c.value})); },
         clear:function(){ boxes.forEach(function(c){c.checked=false;}); },
         validate:function(){ return boxes.some(function(c){return c.checked}); }
       };
     }
+
     if(q.kind==='ranking'){
-      var order=(q.options||[]).slice();
+      var initial=(q.options||[]).slice();
+      var order=initial.slice();
       var touched=false;
       var rlist=document.createElement('div'); rlist.style.display='grid'; rlist.style.gap='8px';
       function paint(){
@@ -475,13 +511,19 @@
           rlist.appendChild(row);
         });
       }
-      paint(); el.appendChild(rlist);
-      return { el:el, read:function(){ return touched ? JSON.stringify(order) : ''; }, clear:function(){ touched=false; } };
+      paint(); fs.appendChild(rlist);
+      return {
+        el:fs,
+        read:function(){ return touched ? JSON.stringify(order) : ''; },
+        clear:function(){ touched=false; order=initial.slice(); paint(); }
+      };
     }
+
     // open, wordcloud and fallback
     var ta=document.createElement('textarea'); ta.className='textarea'; ta.id=inputId; ta.rows=3; ta.placeholder='Your answer…'; ta.maxLength = q.kind==='wordcloud' ? 200 : 500;
-    el.appendChild(ta);
-    return { el:el, read:function(){return ta.value.trim();}, clear:function(){ ta.value=''; } };
+    ta.setAttribute('aria-label', q.prompt);
+    fs.appendChild(ta);
+    return { el:fs, read:function(){return ta.value.trim();}, clear:function(){ ta.value=''; } };
   }
 
   function renderFeedback(feedback, eventObj){
@@ -507,9 +549,8 @@
     qs.forEach(function(q){
       var wrap=document.createElement('div'); wrap.style.display='grid'; wrap.style.gap='8px';
       renderMedia(wrap, q);
-      var label=document.createElement('label'); label.style.fontWeight='650'; label.style.letterSpacing='-.02em'; label.textContent=q.prompt; label.setAttribute('for','fb-'+q.id);
       var ctl=buildFeedbackControl(q, 'fb-'+q.id);
-      wrap.appendChild(label); wrap.appendChild(ctl.el); states[q.id]=ctl;
+      wrap.appendChild(ctl.el); states[q.id]=ctl;
       form.appendChild(wrap);
     });
     var submit=document.createElement('button'); submit.className='btn btn-primary'; submit.type='submit'; submit.textContent='Submit feedback';
@@ -580,29 +621,69 @@
     renderFeedback(data.feedback || {open:false, questions:[]}, data.event);
   }
 
+  var liveBadge=document.getElementById('live-badge');
+  function setLiveState(state){
+    if(!liveBadge) return;
+    liveBadge.classList.remove('live','reconnecting','offline');
+    if(state==='live'){ liveBadge.classList.add('live'); liveBadge.textContent='Live'; }
+    else if(state==='reconnecting'){ liveBadge.classList.add('reconnecting'); liveBadge.textContent='Reconnecting…'; }
+    else if(state==='offline'){ liveBadge.classList.add('offline'); liveBadge.textContent='Offline'; }
+    else { liveBadge.textContent='Connecting…'; }
+  }
+
+  function renderLoadError(){
+    var card=document.getElementById('live-card');
+    if(!card) return;
+    card.textContent='';
+    var w=document.createElement('div'); w.className='waiting';
+    var h=document.createElement('h3'); h.textContent='Could not load event';
+    var p=document.createElement('p'); p.textContent='Check your connection or the event link, then try again.';
+    var btn=document.createElement('button'); btn.type='button'; btn.className='btn btn-primary'; btn.textContent='Retry';
+    btn.addEventListener('click', retryLoad);
+    w.appendChild(h); w.appendChild(p); w.appendChild(btn);
+    card.appendChild(w);
+  }
+
   function fetchState(){
     if(!code){ renderEvent(null); return Promise.resolve(); }
     var p=fetch('/api/events/'+encodeURIComponent(code)+'/state',{credentials:'same-origin'}).then(function(r){
       if(!r.ok) throw new Error('state '+r.status);
       return r.json();
     }).then(function(j){ applyState(j); }).catch(function(err){
-      var card=document.getElementById('live-card');
-      card.textContent=''; var p=document.createElement('p'); p.style.color='var(--muted)'; p.textContent='Could not load event. Check the link and try again.';
-      card.appendChild(p);
+      var n=document.getElementById('event-name');
+      if(n) n.textContent='Could not load event';
+      document.title='Could not load event — Meetup';
+      renderLoadError();
     });
     // also fetch presentations
     fetch('/api/events/'+encodeURIComponent(code)+'/presentations',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){ renderSlides(Array.isArray(j)?j:[]); }).catch(function(){});
     return p;
   }
 
+  var stream=null;
+  function retryLoad(){
+    var n=document.getElementById('event-name');
+    if(n) n.textContent='Loading…';
+    setLiveState('connecting');
+    fetchState().then(connectStream, connectStream);
+  }
+
   function connectStream(){
-    if(!code || !window.EventSource) return;
+    if(!code || !window.EventSource){ setLiveState('offline'); return; }
+    if(stream){ try{ stream.close(); }catch(e){} stream=null; }
+    setLiveState('connecting');
     var es=new EventSource('/api/events/'+encodeURIComponent(code)+'/stream');
+    stream=es;
+    es.onopen=function(){ if(stream===es) setLiveState('live'); };
     es.addEventListener('state', function(e){
+      if(stream!==es) return;
+      setLiveState('live');
       try{ var data=JSON.parse(e.data); applyState(data); }catch(err){}
     });
     es.onerror=function(){
-      // EventSource auto-reconnects; show subtle offline?
+      if(stream!==es) return;
+      if(es.readyState===2){ setLiveState('offline'); }
+      else { setLiveState('reconnecting'); }
     };
   }
 
@@ -611,7 +692,7 @@
     document.getElementById('live-card').textContent='No event code in URL. Open /e/YOURCODE';
   } else {
     document.getElementById('event-code').textContent=code;
-    // set live badge code
+    setLiveState('connecting');
     // open SSE only after the first state fetch so the participant cookie is
     // set before the stream binds to an identity
     fetchState().then(connectStream, connectStream);

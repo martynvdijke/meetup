@@ -188,6 +188,14 @@
       card.appendChild(top); card.appendChild(actions); root.appendChild(card);
     });
   }
+  function fillEventSettings(ev){
+    if(!ev) return;
+    document.getElementById('es-name').value=ev.name||'';
+    document.getElementById('es-desc').value=ev.description||'';
+    document.getElementById('es-date').value=ev.event_date||'';
+    document.getElementById('es-status').value=ev.status||'open';
+    document.getElementById('es-feedback').checked=!!ev.feedback_open;
+  }
   function selectEvent(id){
     state.selectedId=id;
     updateSelectedBar();
@@ -195,14 +203,7 @@
     // load all panels data
     loadQuestions(id); loadQA(id); loadSlides(id); loadResults(id);
     // fill settings form
-    var ev=state.events.find(function(e){return e.id===id});
-    if(ev){
-      document.getElementById('es-name').value=ev.name||'';
-      document.getElementById('es-desc').value=ev.description||'';
-      document.getElementById('es-date').value=ev.event_date||'';
-      document.getElementById('es-status').value=ev.status||'open';
-      document.getElementById('es-feedback').checked=!!ev.feedback_open;
-    }
+    fillEventSettings(state.events.find(function(e){return e.id===id}));
   }
   function updateSelectedBar(){
     var ev=state.events.find(function(e){return e.id===state.selectedId});
@@ -721,6 +722,7 @@
       state.selectedId=id;
       updateSelectedBar();
       renderEvents(state.events);
+      fillEventSettings(state.events.find(function(e){return e.id===id}));
     }
     loadStatsEvent(id);
     connectStatsStream(id);
