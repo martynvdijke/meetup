@@ -1,3 +1,10 @@
+## [1.2.50](https://github.com/martynvdijke/meetup/compare/v1.2.49...v1.2.50) (2026-12-15)
+
+
+### Bug Fixes
+
+* **ui:** sync event settings, live badge and accessible feedback ([93e7342](https://github.com/martynvdijke/meetup/commit/93e7342587bf4c05843c901b4d862be47c260688))
+
 ## [1.2.49](https://github.com/martynvdijke/meetup/compare/v1.2.48...v1.2.49) (2026-12-14)
 
 ## [1.2.48](https://github.com/martynvdijke/meetup/compare/v1.2.47...v1.2.48) (2026-12-14)
