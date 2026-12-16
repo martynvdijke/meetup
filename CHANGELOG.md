@@ -1,3 +1,10 @@
+## [1.2.51](https://github.com/martynvdijke/meetup/compare/v1.2.50...v1.2.51) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** update module golang.org/x/crypto to v0.62.0 ([#59](https://github.com/martynvdijke/meetup/issues/59)) ([80053bd](https://github.com/martynvdijke/meetup/commit/80053bd186d2407505b4bc2f322ab7a54c78845f))
+
 ## [1.2.50](https://github.com/martynvdijke/meetup/compare/v1.2.49...v1.2.50) (2026-12-15)
 
 
