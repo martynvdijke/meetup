@@ -1,3 +1,5 @@
+## [1.2.52](https://github.com/martynvdijke/meetup/compare/v1.2.51...v1.2.52) (2026-12-17)
+
 ## [1.2.51](https://github.com/martynvdijke/meetup/compare/v1.2.50...v1.2.51) (2026-12-16)
 
 
