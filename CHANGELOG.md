@@ -1,3 +1,10 @@
+# [1.3.0](https://github.com/martynvdijke/meetup/compare/v1.2.55...v1.3.0) (2026-12-24)
+
+
+### Features
+
+* **mcp:** add read-only MCP server ([#64](https://github.com/martynvdijke/meetup/issues/64)) ([044369c](https://github.com/martynvdijke/meetup/commit/044369c2ee11869b265e3821cbf2d3bdb751bd21))
+
 ## [1.2.55](https://github.com/martynvdijke/meetup/compare/v1.2.54...v1.2.55) (2026-12-21)
 
 ## [1.2.54](https://github.com/martynvdijke/meetup/compare/v1.2.53...v1.2.54) (2026-12-19)
