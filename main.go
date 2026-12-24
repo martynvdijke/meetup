@@ -85,6 +85,12 @@ func main() {
 	mux.HandleFunc("GET /api/events/{code}/qr.png", handlers.EventQR)
 	mux.HandleFunc("GET /api/settings/analytics", handlers.PublicGetAnalyticsSettings)
 
+	// ── Read-only MCP server (Streamable HTTP, JSON-RPC 2.0, POST only) ──
+	// Machine-to-machine traffic authenticated by the MEETUP_MCP_TOKEN bearer
+	// token; it never accepts the admin session cookie and is not CSRF-guarded.
+	// The handler itself answers non-POST methods with 405 + Allow: POST.
+	mux.Handle("/api/mcp", handlers.MCPAuth(http.HandlerFunc(handlers.MCP)))
+
 	// ── Uploaded question media (public inline, UUID file names) ──
 	mux.HandleFunc("GET /media/{name}", handlers.ServeMedia)
 
@@ -215,7 +221,9 @@ func withMiddleware(next http.Handler) http.Handler {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 		default:
-			if !sameOrigin(r) {
+			// /api/mcp is bearer-only machine traffic with no ambient cookie
+			// credentials, so the browser CSRF origin check does not apply.
+			if r.URL.Path != "/api/mcp" && !sameOrigin(r) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"error":"cross-origin request rejected"}`))

@@ -52,6 +52,65 @@ At a high level the API covers:
 
 Refer to `/swagger/` for exact paths, request/response schemas, and auth requirements — this README does not duplicate endpoint listings that may evolve.
 
+## MCP Server
+
+Meetup exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/)
+server over Streamable HTTP at `POST /api/mcp` (JSON-RPC 2.0). It is meant for
+machine clients such as coding agents and dashboards, and is disabled until a
+token is configured:
+
+```bash
+MEETUP_MCP_TOKEN=<long-random-secret> ./meetup
+```
+
+Clients authenticate with `Authorization: Bearer <MEETUP_MCP_TOKEN>` on every
+request. Cookies and CSRF tokens are neither accepted nor required; requests
+without a valid bearer token receive `401` with `WWW-Authenticate: Bearer`. An
+unset or empty `MEETUP_MCP_TOKEN` disables the endpoint. The single operator
+token grants read-only access to all event data (there are no per-user scopes).
+
+Available tools:
+
+| Tool | Description |
+|---|---|
+| `list_events` | Events with status, date and question/QA counters (optional status filter, paginate) |
+| `get_event` | One event by `id` or `code` |
+| `get_event_stats` | Participation and feedback statistics plus per-question results |
+| `list_questions` | Questions with aggregate option counts, ranking scores and NPS |
+| `list_qa` | Audience Q&A with moderation status and vote counts |
+| `list_presentations` | Uploaded presentations with download URLs |
+
+All list tools accept `limit` (default 50, max 200) and `offset`. Tool output
+contains aggregate event data only: admin users, sessions, password hashes,
+participant tokens and settings are never returned.
+
+Only `POST` is accepted (`405` with `Allow: POST` otherwise); JSON-RPC batch
+requests and bodies over 4 MiB are rejected.
+
+Example OpenCode remote MCP configuration:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "meetup": {
+        "type": "remote",
+        "url": "https://meetup.vandijke.xyz/api/mcp",
+        "headers": {
+          "Authorization": "Bearer {file:/root/.config/opencode/secrets/meetup_token}"
+        },
+        "oauth": false,
+        "disabled": false,
+        "codemode": false
+      }
+    }
+  }
+}
+```
+
+Store the token in the referenced secret file and keep it readable only by its
+owner (`chmod 600`).
+
 ## Question Types
 
 Every question works in live mode (audience answers while the talk is running) and on the feedback form.
@@ -84,6 +143,7 @@ Questions can carry an optional image or video prompt: upload a file (JPEG/PNG/G
 | `OIDC_REDIRECT_URL` | `https://meetup.vandijke.xyz/api/auth/oidc/callback` | OIDC callback URL |
 | `OIDC_SCOPES` | `openid email profile groups` | OIDC scopes |
 | `OIDC_ADMIN_EMAILS` | _(empty)_ | Comma-separated emails allowed to sign in via OIDC in addition to existing accounts |
+| `MEETUP_MCP_TOKEN` | _(empty)_ | Bearer token for the read-only MCP server at `POST /api/mcp`; empty disables the endpoint |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | _(empty)_ | OTLP endpoint; when set, telemetry is exported over OTLP (environment overrides admin settings) |
 | `SMTP_HOST` | _(empty)_ | SMTP host for password reset emails (environment overrides admin settings) |
 | `SMTP_PORT` | `587` (`465` for SSL) | SMTP port |
