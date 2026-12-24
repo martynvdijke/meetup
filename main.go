@@ -89,7 +89,20 @@ func main() {
 	// Machine-to-machine traffic authenticated by the MEETUP_MCP_TOKEN bearer
 	// token; it never accepts the admin session cookie and is not CSRF-guarded.
 	// The handler itself answers non-POST methods with 405 + Allow: POST.
-	mux.Handle("/api/mcp", handlers.MCPAuth(http.HandlerFunc(handlers.MCP)))
+	// Register method-specific patterns so the route does not conflict with
+	// "GET /" in Go 1.22+ ServeMux (a methodless "/api/mcp" overlaps it on GET
+	// with neither pattern more specific).
+	mcpHandler := handlers.MCPAuth(http.HandlerFunc(handlers.MCP))
+	for _, method := range []string{
+		http.MethodGet,
+		http.MethodPost,
+		http.MethodPut,
+		http.MethodPatch,
+		http.MethodDelete,
+		http.MethodOptions,
+	} {
+		mux.Handle(method+" /api/mcp", mcpHandler)
+	}
 
 	// ── Uploaded question media (public inline, UUID file names) ──
 	mux.HandleFunc("GET /media/{name}", handlers.ServeMedia)
