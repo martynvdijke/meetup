@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -17,16 +18,17 @@ import (
 	"meetup/db"
 )
 
-// Read-only MCP server over Streamable HTTP (JSON-RPC 2.0) for meetup.
+// MCP server over Streamable HTTP (JSON-RPC 2.0) for meetup.
 //
 // It is machine-to-machine only: every request must carry
 // "Authorization: Bearer <MEETUP_MCP_TOKEN>". The token is a single operator
 // secret configured through the environment; when it is empty the endpoint is
 // disabled and answers 401 to everything. Browser sessions (cookies) are never
 // accepted and no CSRF token is required, because the bearer token is not an
-// ambient credential. The exposed tools only read aggregated event data;
-// users, sessions, participant tokens, settings and other secrets are never
-// returned.
+// ambient credential. The token maps to an admin principal: read tools return
+// aggregated event data, and admin-scoped write tools manage events, questions,
+// Q&A, presentations and safe non-secret settings. Users, sessions, participant
+// tokens, mail/SMTP credentials and other secrets are never returned.
 
 const (
 	mcpServerName       = "meetup"
@@ -76,7 +78,12 @@ func MCPAuth(next http.Handler) http.Handler {
 			})
 			return
 		}
-		next.ServeHTTP(w, r)
+		// The operator bearer token maps to an admin principal. Inject both the
+		// MCP principal used by write-tool authorization and a synthetic admin
+		// user so handlers behave exactly like an authenticated admin session.
+		ctx := withMCPPrincipal(r.Context(), mcpPrincipal{Username: "mcp", Role: "admin"})
+		ctx = withUser(ctx, &db.User{Username: "mcp", Role: "admin"})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -201,7 +208,7 @@ func MCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, rpcErr := mcpDispatch(req)
+	result, rpcErr := mcpDispatch(r.Context(), req)
 	if rpcErr != nil {
 		writeMCPJSON(w, http.StatusOK, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: rpcErr})
 		return
@@ -231,7 +238,7 @@ func mcpNegotiateProtocol(r *http.Request, req rpcRequest) string {
 	return mcpDefaultProtocol
 }
 
-func mcpDispatch(req rpcRequest) (any, *rpcError) {
+func mcpDispatch(ctx context.Context, req rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
 		version := mcpDefaultProtocol
@@ -252,7 +259,7 @@ func mcpDispatch(req rpcRequest) (any, *rpcError) {
 				"name":    mcpServerName,
 				"version": mcpServerVersion,
 			},
-			"instructions": "Read-only access to meetup events: live polls, Q&A boards, feedback, participation statistics and presentation uploads. Use list_events to find events, get_event or get_event_stats for one event, list_questions for question results, list_qa for audience questions and votes, and list_presentations for uploaded slides. Data is aggregate; participant identities, admin users and credentials are never exposed.",
+			"instructions": "Admin-scoped access to meetup events: live polls, Q&A boards, feedback, participation statistics, presentation uploads and event management. Read with list_events, get_event, get_event_stats, list_questions, list_qa and list_presentations. Write with create_event/update_event/delete_event, create_question/update_question/delete_question/upload_question_media/activate_question/close_question, update_qa/delete_qa, upload_presentation/delete_presentation, and update_settings for safe non-secret settings. Participant identities, admin users, mail credentials and secrets are never exposed.",
 		}, nil
 
 	case "ping":
@@ -272,7 +279,7 @@ func mcpDispatch(req rpcRequest) (any, *rpcError) {
 		if !mcpToolExists(params.Name) {
 			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", params.Name)}
 		}
-		result, err := mcpCallTool(params.Name, params.Arguments)
+		result, err := mcpCallTool(ctx, params.Name, params.Arguments)
 		if err != nil {
 			return mcpToolErrorResult(err.Error()), nil
 		}
@@ -351,6 +358,10 @@ func mcpEventRefProps() map[string]any {
 }
 
 func mcpToolDefinitions() []map[string]any {
+	return append(mcpReadToolDefinitions(), mcpWriteToolDefinitions()...)
+}
+
+func mcpReadToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_events",
@@ -662,7 +673,12 @@ func mcpStatsDTO(s *db.StatsSummary) mcpStats {
 
 // ── Tool dispatch and implementations ──
 
-func mcpCallTool(name string, rawArgs json.RawMessage) (any, error) {
+func mcpCallTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, error) {
+	if mcpWriteTools[name] {
+		if err := requireMCPAdmin(ctx); err != nil {
+			return nil, err
+		}
+	}
 	switch name {
 	case "list_events":
 		return mcpToolListEvents(rawArgs)
@@ -676,6 +692,34 @@ func mcpCallTool(name string, rawArgs json.RawMessage) (any, error) {
 		return mcpToolListQA(rawArgs)
 	case "list_presentations":
 		return mcpToolListPresentations(rawArgs)
+	case "create_event":
+		return mcpToolCreateEvent(ctx, rawArgs)
+	case "update_event":
+		return mcpToolUpdateEvent(ctx, rawArgs)
+	case "delete_event":
+		return mcpToolDeleteEvent(ctx, rawArgs)
+	case "create_question":
+		return mcpToolCreateQuestion(ctx, rawArgs)
+	case "update_question":
+		return mcpToolUpdateQuestion(ctx, rawArgs)
+	case "delete_question":
+		return mcpToolDeleteQuestion(ctx, rawArgs)
+	case "upload_question_media":
+		return mcpToolUploadQuestionMedia(ctx, rawArgs)
+	case "activate_question":
+		return mcpToolActivateQuestion(ctx, rawArgs)
+	case "close_question":
+		return mcpToolCloseQuestion(ctx, rawArgs)
+	case "update_qa":
+		return mcpToolUpdateQA(ctx, rawArgs)
+	case "delete_qa":
+		return mcpToolDeleteQA(ctx, rawArgs)
+	case "upload_presentation":
+		return mcpToolUploadPresentation(ctx, rawArgs)
+	case "delete_presentation":
+		return mcpToolDeletePresentation(ctx, rawArgs)
+	case "update_settings":
+		return mcpToolUpdateSettings(ctx, rawArgs)
 	default:
 		return nil, fmt.Errorf("unknown tool: %s", name)
 	}

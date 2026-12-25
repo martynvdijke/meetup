@@ -54,7 +54,7 @@ Refer to `/swagger/` for exact paths, request/response schemas, and auth require
 
 ## MCP Server
 
-Meetup exposes a read-only [Model Context Protocol](https://modelcontextprotocol.io/)
+Meetup exposes a [Model Context Protocol](https://modelcontextprotocol.io/)
 server over Streamable HTTP at `POST /api/mcp` (JSON-RPC 2.0). It is meant for
 machine clients such as coding agents and dashboards, and is disabled until a
 token is configured:
@@ -67,9 +67,10 @@ Clients authenticate with `Authorization: Bearer <MEETUP_MCP_TOKEN>` on every
 request. Cookies and CSRF tokens are neither accepted nor required; requests
 without a valid bearer token receive `401` with `WWW-Authenticate: Bearer`. An
 unset or empty `MEETUP_MCP_TOKEN` disables the endpoint. The single operator
-token grants read-only access to all event data (there are no per-user scopes).
+token maps to an admin principal and grants both read and admin-scoped write
+tools (there are no per-user scopes).
 
-Available tools:
+Read tools:
 
 | Tool | Description |
 |---|---|
@@ -80,9 +81,24 @@ Available tools:
 | `list_qa` | Audience Q&A with moderation status and vote counts |
 | `list_presentations` | Uploaded presentations with download URLs |
 
+Admin write tools:
+
+| Tool | Description |
+|---|---|
+| `create_event`, `update_event`, `delete_event` | Manage events (code, description, date, status, feedback flag) |
+| `create_question`, `update_question`, `delete_question` | Manage questions and their options/media |
+| `upload_question_media` | Upload base64 image/video prompt media and get a `/media/...` URL |
+| `activate_question`, `close_question` | Drive the live active question |
+| `update_qa`, `delete_qa` | Moderate or remove audience Q&A entries |
+| `upload_presentation`, `delete_presentation` | Upload base64 presentation files and delete them |
+| `update_settings` | Update safe non-secret settings (branding and public analytics) |
+
 All list tools accept `limit` (default 50, max 200) and `offset`. Tool output
-contains aggregate event data only: admin users, sessions, password hashes,
-participant tokens and settings are never returned.
+never exposes admin users, sessions, password hashes, participant tokens,
+mail/SMTP credentials, OTel headers or other secrets. Anonymous participant
+flows (answers, Q&A submission, votes), email test sends and raw credential
+settings are not available over MCP. File uploads are base64 in the JSON
+payload and therefore also bounded by the 4 MiB request-body limit.
 
 Only `POST` is accepted (`405` with `Allow: POST` otherwise); JSON-RPC batch
 requests and bodies over 4 MiB are rejected.
