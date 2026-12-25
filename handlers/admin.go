@@ -654,7 +654,13 @@ func sniffMediaType(file multipart.File, filename string) string {
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(file, head)
 	_, _ = file.Seek(0, io.SeekStart)
-	detected := http.DetectContentType(head[:n])
+	return sniffMediaBytes(head[:n], filename)
+}
+
+// sniffMediaBytes detects the media MIME type from a content prefix and
+// filename, shared by multipart uploads and MCP base64 uploads.
+func sniffMediaBytes(head []byte, filename string) string {
+	detected := http.DetectContentType(head)
 	if _, ok := questionMediaTypes[detected]; ok {
 		return detected
 	}

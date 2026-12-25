@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -516,7 +519,14 @@ func TestMCPLifecycleNegotiationAndToolsList(t *testing.T) {
 	if err := json.Unmarshal(env.Result, &list); err != nil {
 		t.Fatalf("decode tools/list: %v", err)
 	}
-	wantNames := []string{"list_events", "get_event", "get_event_stats", "list_questions", "list_qa", "list_presentations"}
+	wantNames := []string{
+		"list_events", "get_event", "get_event_stats", "list_questions", "list_qa", "list_presentations",
+		"create_event", "update_event", "delete_event",
+		"create_question", "update_question", "delete_question", "upload_question_media", "activate_question", "close_question",
+		"update_qa", "delete_qa",
+		"upload_presentation", "delete_presentation",
+		"update_settings",
+	}
 	if len(list.Tools) != len(wantNames) {
 		t.Errorf("tools/list returned %d tools, want %d", len(list.Tools), len(wantNames))
 	}
@@ -532,9 +542,9 @@ func TestMCPLifecycleNegotiationAndToolsList(t *testing.T) {
 		if tool.InputSchema["additionalProperties"] != false {
 			t.Errorf("tool %s schema additionalProperties = %v, want false", tool.Name, tool.InputSchema["additionalProperties"])
 		}
-		for _, forbidden := range []string{"create", "update", "delete", "set_", "add_", "remove", "vote", "submit", "upload"} {
+		for _, forbidden := range []string{"smtp", "email", "password", "otel", "secret", "token", "vote", "answer", "submit", "test"} {
 			if strings.Contains(tool.Name, forbidden) {
-				t.Errorf("tool %s looks like a write tool", tool.Name)
+				t.Errorf("tool %s exposes a forbidden capability", tool.Name)
 			}
 		}
 	}
@@ -972,5 +982,481 @@ func TestMCPToolsReadData(t *testing.T) {
 	pres = mcpObjects(t, out["presentations"])
 	if len(pres) != 1 || pres[0]["id"] != float64(fx.pres2.ID) || mcpInt(out["total"]) != 2 {
 		t.Errorf("presentations pagination: %+v", out)
+	}
+}
+
+// ── Write tool tests ──
+
+func mcpWriteFixture(t *testing.T) (*mcpFixture, http.Handler) {
+	t.Helper()
+	fx := mcpNewFixture(t)
+	oldMedia := MediaDir
+	MediaDir = t.TempDir()
+	t.Cleanup(func() { MediaDir = oldMedia })
+	stub := &stubMailer{}
+	oldMailer := DefaultMailer
+	DefaultMailer = stub
+	t.Cleanup(func() { DefaultMailer = oldMailer })
+	h := mcpTestMux(t, mcpTestToken)
+	return fx, h
+}
+
+func mcpEventFromOut(t *testing.T, out map[string]any) map[string]any {
+	t.Helper()
+	ev, ok := out["event"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing event in %+v", out)
+	}
+	return ev
+}
+
+func mcpQuestionFromOut(t *testing.T, out map[string]any) map[string]any {
+	t.Helper()
+	q, ok := out["question"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing question in %+v", out)
+	}
+	return q
+}
+
+func TestMCPWriteRequiresAdminPrincipal(t *testing.T) {
+	_, h := mcpWriteFixture(t)
+
+	// The MCP handler without MCPAuth has no principal, so every write tool
+	// must refuse even though the JSON-RPC call is well formed.
+	raw := http.HandlerFunc(MCP)
+	out := mcpInvokeTool(t, raw, "create_event", map[string]any{"name": "Hack"})
+	if !out.IsError || !strings.Contains(out.Text, "admin scope required") {
+		t.Fatalf("write without principal = isError=%v text=%q", out.IsError, out.Text)
+	}
+	out = mcpInvokeTool(t, raw, "update_settings", map[string]any{"brand": "X"})
+	if !out.IsError || !strings.Contains(out.Text, "admin scope required") {
+		t.Fatalf("settings without principal = isError=%v text=%q", out.IsError, out.Text)
+	}
+	// Existing read tools keep working without the write principal.
+	if out := mcpInvokeTool(t, raw, "list_events", map[string]any{}); out.IsError {
+		t.Fatalf("read tool regressed: %s", out.Text)
+	}
+
+	// Wrong/missing bearer tokens are still rejected by MCPAuth before dispatch.
+	writeBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_event","arguments":{"name":"Nope"}}}`
+	for _, auth := range []string{"", "Bearer wrong"} {
+		rec := mcpReq(h, http.MethodPost, auth, writeBody)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("write with auth %q: expected 401, got %d", auth, rec.Code)
+		}
+	}
+}
+
+func TestMCPEventWriteRoundTrip(t *testing.T) {
+	fx, h := mcpWriteFixture(t)
+
+	created := mcpInvokeTool(t, h, "create_event", map[string]any{
+		"name": "MCP Summit", "code": "mcp-summit", "description": "Created by MCP", "event_date": "2027-03-04",
+	})
+	mcpAssertNoSecrets(t, fx, created.Raw)
+	if created.IsError {
+		t.Fatalf("create_event error: %s", created.Text)
+	}
+	out := created.Structured
+	ev := mcpEventFromOut(t, out)
+	id := mcpInt(ev["id"])
+	if id <= 0 || ev["name"] != "MCP Summit" || ev["code"] != "mcp-summit" ||
+		ev["description"] != "Created by MCP" || ev["event_date"] != "2027-03-04" {
+		t.Fatalf("unexpected created event: %+v", ev)
+	}
+
+	// Visible via read tool.
+	got := mcpOKTool(t, h, "get_event", map[string]any{"id": id})
+	if gotEv := mcpEventFromOut(t, got); gotEv["code"] != "mcp-summit" {
+		t.Fatalf("get_event after create: %+v", gotEv)
+	}
+
+	// Duplicate desired code falls back to a generated unique code (REST parity).
+	out = mcpOKTool(t, h, "create_event", map[string]any{"name": "Duplicate Code", "code": "mcp-summit"})
+	dup := mcpEventFromOut(t, out)
+	if dup["code"] == "mcp-summit" || dup["code"] == "" {
+		t.Fatalf("expected generated code for duplicate, got %+v", dup)
+	}
+
+	// Update by code, including new_code.
+	out = mcpOKTool(t, h, "update_event", map[string]any{
+		"code": "mcp-summit", "name": "MCP Summit v2", "status": "live",
+		"feedback_open": true, "new_code": "mcp-summit-v2",
+	})
+	upd := mcpEventFromOut(t, out)
+	if mcpInt(upd["id"]) != id || upd["name"] != "MCP Summit v2" || upd["status"] != "live" ||
+		upd["feedback_open"] != true || upd["code"] != "mcp-summit-v2" {
+		t.Fatalf("unexpected updated event: %+v", upd)
+	}
+	// Old code no longer resolves; new code does.
+	if msg := mcpErrTool(t, h, "get_event", map[string]any{"code": "mcp-summit"}); !strings.Contains(msg, "not found") {
+		t.Fatalf("old code should be gone, got %q", msg)
+	}
+	got = mcpOKTool(t, h, "get_event", map[string]any{"code": "mcp-summit-v2"})
+	if mcpEventFromOut(t, got)["status"] != "live" {
+		t.Fatalf("get_event after update: %+v", got)
+	}
+
+	// Validation and conflicts.
+	if msg := mcpErrTool(t, h, "create_event", map[string]any{"name": "   "}); !strings.Contains(msg, "name is required") {
+		t.Errorf("empty name error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_event", map[string]any{"id": id, "status": "bogus"}); !strings.Contains(msg, "status must be") {
+		t.Errorf("invalid event status error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_event", map[string]any{"id": id, "name": " "}); !strings.Contains(msg, "name is required") {
+		t.Errorf("empty event name error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_event", map[string]any{"id": id, "new_code": "demo-night-abc1"}); !strings.Contains(msg, "code already exists") {
+		t.Errorf("duplicate new_code error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_event", map[string]any{"id": 999999, "name": "X"}); !strings.Contains(msg, "not found") {
+		t.Errorf("missing event update error = %q", msg)
+	}
+
+	// Delete is visible through the read tool.
+	out = mcpOKTool(t, h, "delete_event", map[string]any{"id": id})
+	if out["deleted"] != true || mcpInt(out["id"]) != id {
+		t.Fatalf("unexpected delete result: %+v", out)
+	}
+	if msg := mcpErrTool(t, h, "get_event", map[string]any{"id": id}); !strings.Contains(msg, "not found") {
+		t.Errorf("deleted event still readable: %q", msg)
+	}
+	// Deleting an event must not remove the other seeded events.
+	events := mcpObjects(t, mcpOKTool(t, h, "list_events", map[string]any{})["events"])
+	if len(events) != 3 { // event1, event2 and the duplicate-code event
+		t.Errorf("expected 3 remaining events, got %d: %+v", len(events), events)
+	}
+}
+
+func TestMCPQuestionWriteRoundTrip(t *testing.T) {
+	_, h := mcpWriteFixture(t)
+
+	out := mcpOKTool(t, h, "create_question", map[string]any{
+		"code": "demo-night-abc1", "kind": "poll", "mode": "live", "prompt": "Favorite editor?",
+		"options": []string{"vim", "emacs"}, "show_results": false,
+	})
+	q := mcpQuestionFromOut(t, out)
+	qid := mcpInt(q["id"])
+	if qid <= 0 || q["prompt"] != "Favorite editor?" || q["kind"] != "poll" || q["status"] != "draft" || q["show_results"] != false {
+		t.Fatalf("unexpected created question: %+v", q)
+	}
+	if opts := q["options"].([]any); len(opts) != 2 || opts[0] != "vim" || opts[1] != "emacs" {
+		t.Fatalf("unexpected options: %+v", q["options"])
+	}
+	qs := mcpObjects(t, mcpOKTool(t, h, "list_questions", map[string]any{"code": "demo-night-abc1"})["questions"])
+	if len(qs) != 3 {
+		t.Fatalf("expected 3 questions after create, got %d", len(qs))
+	}
+
+	// Update prompt/options/status and media validation.
+	out = mcpOKTool(t, h, "update_question", map[string]any{
+		"code": "demo-night-abc1", "question_id": qid, "prompt": "Preferred editor?",
+		"options": []string{"GoLand", "VS Code", "Neovim"}, "status": "draft", "position": 4, "show_results": true,
+	})
+	upd := mcpQuestionFromOut(t, out)
+	if upd["prompt"] != "Preferred editor?" || upd["position"] != float64(4) || upd["show_results"] != true {
+		t.Fatalf("unexpected updated question: %+v", upd)
+	}
+	if msg := mcpErrTool(t, h, "update_question", map[string]any{"code": "demo-night-abc1", "question_id": qid, "options": []string{"only-one"}}); !strings.Contains(msg, "at least 2 options") {
+		t.Errorf("poll with one option error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_question", map[string]any{"code": "demo-night-abc1", "question_id": qid, "media_url": "javascript:alert(1)", "media_type": "image"}); !strings.Contains(msg, "media_url") {
+		t.Errorf("invalid media url error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "create_question", map[string]any{"code": "demo-night-abc1", "kind": "nope", "prompt": "x"}); !strings.Contains(msg, "unknown question kind") {
+		t.Errorf("invalid kind error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "create_question", map[string]any{"code": "demo-night-abc1", "prompt": ""}); !strings.Contains(msg, "prompt is required") {
+		t.Errorf("empty prompt error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "create_question", map[string]any{"code": "demo-night-abc1", "mode": "weird", "prompt": "x"}); !strings.Contains(msg, "mode must be") {
+		t.Errorf("invalid mode error = %q", msg)
+	}
+
+	// Cross-event isolation: event2 has no question with qid.
+	if msg := mcpErrTool(t, h, "update_question", map[string]any{"code": "second-meetup-xyz2", "question_id": qid, "prompt": "Hijack"}); !strings.Contains(msg, "does not belong") {
+		t.Errorf("cross-event update error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "delete_question", map[string]any{"code": "second-meetup-xyz2", "question_id": qid}); !strings.Contains(msg, "does not belong") {
+		t.Errorf("cross-event delete error = %q", msg)
+	}
+
+	// Media upload (PNG signature) then attach to the question.
+	png := append([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, bytes.Repeat([]byte{0}, 32)...)
+	mout := mcpOKTool(t, h, "upload_question_media", map[string]any{
+		"code": "demo-night-abc1", "filename": "diagram.png", "content_base64": base64.StdEncoding.EncodeToString(png),
+	})
+	media := mout["media"].(map[string]any)
+	mediaURL, _ := media["url"].(string)
+	if media["media_type"] != "image" || media["filename"] != "diagram.png" || mcpInt(media["size"]) != len(png) ||
+		!strings.HasPrefix(mediaURL, "/media/") || !strings.HasSuffix(mediaURL, ".png") {
+		t.Fatalf("unexpected media upload: %+v", media)
+	}
+	if _, err := os.Stat(filepath.Join(MediaDir, strings.TrimPrefix(mediaURL, "/media/"))); err != nil {
+		t.Fatalf("uploaded media file missing: %v", err)
+	}
+	out = mcpOKTool(t, h, "update_question", map[string]any{
+		"code": "demo-night-abc1", "question_id": qid, "media_url": mediaURL, "media_type": "image",
+	})
+	if upd := mcpQuestionFromOut(t, out); upd["media_url"] != mediaURL || upd["media_type"] != "image" {
+		t.Fatalf("media not attached: %+v", upd)
+	}
+	if msg := mcpErrTool(t, h, "upload_question_media", map[string]any{
+		"code": "demo-night-abc1", "filename": "bad.bin", "content_base64": base64.StdEncoding.EncodeToString([]byte("not media")),
+	}); !strings.Contains(msg, "unsupported media type") {
+		t.Errorf("unsupported media error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "upload_question_media", map[string]any{
+		"code": "demo-night-abc1", "filename": "x.png", "content_base64": "!!!not-base64!!!",
+	}); !strings.Contains(msg, "valid base64") {
+		t.Errorf("bad base64 error = %q", msg)
+	}
+
+	// Activate makes it live and closes other live questions; close then closes it.
+	out = mcpOKTool(t, h, "activate_question", map[string]any{"code": "demo-night-abc1", "question_id": qid})
+	if act := mcpQuestionFromOut(t, out); act["status"] != "live" {
+		t.Fatalf("activated question: %+v", act)
+	}
+	qs = mcpObjects(t, mcpOKTool(t, h, "list_questions", map[string]any{"code": "demo-night-abc1", "status": "live"})["questions"])
+	if len(qs) != 1 || mcpInt(qs[0]["id"]) != qid {
+		t.Fatalf("expected exactly new question live, got %+v", qs)
+	}
+	out = mcpOKTool(t, h, "close_question", map[string]any{"code": "demo-night-abc1", "question_id": qid})
+	if cl := mcpQuestionFromOut(t, out); cl["status"] != "closed" {
+		t.Fatalf("closed question: %+v", cl)
+	}
+
+	// Delete removes it from the read tool.
+	out = mcpOKTool(t, h, "delete_question", map[string]any{"code": "demo-night-abc1", "question_id": qid})
+	if out["deleted"] != true || mcpInt(out["id"]) != qid {
+		t.Fatalf("unexpected question delete: %+v", out)
+	}
+	qs = mcpObjects(t, mcpOKTool(t, h, "list_questions", map[string]any{"code": "demo-night-abc1"})["questions"])
+	if len(qs) != 2 {
+		t.Fatalf("expected 2 questions after delete, got %d", len(qs))
+	}
+}
+
+func TestMCPQAWriteRoundTrip(t *testing.T) {
+	fx, h := mcpWriteFixture(t)
+
+	// Pending fixture entry can be approved.
+	out := mcpOKTool(t, h, "update_qa", map[string]any{"code": "demo-night-abc1", "qa_id": fx.qaPending.ID, "status": "approved"})
+	qa, ok := out["qa"].(map[string]any)
+	if !ok || mcpInt(qa["id"]) != mcpInt(float64(fx.qaPending.ID)) || qa["status"] != "approved" {
+		t.Fatalf("unexpected updated qa: %+v", out)
+	}
+	rows := mcpObjects(t, mcpOKTool(t, h, "list_qa", map[string]any{"code": "demo-night-abc1", "status": "approved"})["qa"])
+	found := false
+	for _, row := range rows {
+		if mcpInt(row["id"]) == mcpInt(float64(fx.qaPending.ID)) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("approved QA not visible via list_qa: %+v", rows)
+	}
+
+	if msg := mcpErrTool(t, h, "update_qa", map[string]any{"code": "demo-night-abc1", "qa_id": fx.qaPending.ID, "status": "pending"}); !strings.Contains(msg, "status must be") {
+		t.Errorf("invalid qa status error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_qa", map[string]any{"code": "demo-night-abc1", "qa_id": 999999, "status": "hidden"}); !strings.Contains(msg, "not found") {
+		t.Errorf("missing qa error = %q", msg)
+	}
+	foreign, err := db.CreateQA(fx.event2.ID, "Foreign question", "Eve")
+	if err != nil {
+		t.Fatalf("create foreign qa: %v", err)
+	}
+	if msg := mcpErrTool(t, h, "update_qa", map[string]any{"code": "demo-night-abc1", "qa_id": foreign.ID, "status": "hidden"}); !strings.Contains(msg, "does not belong") {
+		t.Errorf("cross-event qa update error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "delete_qa", map[string]any{"code": "demo-night-abc1", "qa_id": foreign.ID}); !strings.Contains(msg, "does not belong") {
+		t.Errorf("cross-event qa delete error = %q", msg)
+	}
+
+	out = mcpOKTool(t, h, "delete_qa", map[string]any{"code": "demo-night-abc1", "qa_id": fx.qaHidden.ID})
+	if out["deleted"] != true || mcpInt(out["id"]) != mcpInt(float64(fx.qaHidden.ID)) {
+		t.Fatalf("unexpected delete qa result: %+v", out)
+	}
+	all := mcpObjects(t, mcpOKTool(t, h, "list_qa", map[string]any{"code": "demo-night-abc1"})["qa"])
+	for _, row := range all {
+		if mcpInt(row["id"]) == mcpInt(float64(fx.qaHidden.ID)) {
+			t.Fatalf("deleted QA still listed: %+v", row)
+		}
+	}
+	if len(all) != 2 { // qaOK and qaPending remain on event1
+		t.Fatalf("expected 2 QA rows left on event1, got %d", len(all))
+	}
+}
+
+func TestMCPPresentationWriteRoundTrip(t *testing.T) {
+	fx, h := mcpWriteFixture(t)
+
+	payload := []byte("%PDF-1.4 fake presentation")
+	out := mcpOKTool(t, h, "upload_presentation", map[string]any{
+		"code": "demo-night-abc1", "title": "MCP Deck", "speaker": "Ada",
+		"filename": "../../slides.pdf", "content_base64": base64.StdEncoding.EncodeToString(payload),
+	})
+	pres := out["presentation"].(map[string]any)
+	pid := mcpInt(pres["id"])
+	if pid <= 0 || pres["title"] != "MCP Deck" || pres["speaker"] != "Ada" || pres["filename"] != "slides.pdf" ||
+		mcpInt(pres["size"]) != len(payload) {
+		t.Fatalf("unexpected uploaded presentation: %+v", pres)
+	}
+	wantURL := "/api/events/demo-night-abc1/presentations/" + strconv.Itoa(pid) + "/download"
+	if pres["url"] != wantURL {
+		t.Fatalf("presentation url = %v, want %s", pres["url"], wantURL)
+	}
+	// File stored under a generated name inside MediaDir (not traversal).
+	rows, err := db.ListPresentations(fx.event1.ID)
+	if err != nil {
+		t.Fatalf("list presentations: %v", err)
+	}
+	var stored string
+	for _, row := range rows {
+		if row.ID == int64(pid) {
+			stored = row.Filename
+		}
+	}
+	if stored == "" || filepath.Base(stored) != stored {
+		t.Fatalf("stored filename not sanitized: %q", stored)
+	}
+	if _, err := os.Stat(filepath.Join(MediaDir, stored)); err != nil {
+		t.Fatalf("stored presentation file missing: %v", err)
+	}
+
+	// Visible via read tool.
+	listed := mcpObjects(t, mcpOKTool(t, h, "list_presentations", map[string]any{"code": "demo-night-abc1"})["presentations"])
+	if len(listed) != 3 {
+		t.Fatalf("expected 3 presentations, got %d", len(listed))
+	}
+
+	// Cross-event delete rejected.
+	if msg := mcpErrTool(t, h, "delete_presentation", map[string]any{"code": "second-meetup-xyz2", "presentation_id": pid}); !strings.Contains(msg, "does not belong") {
+		t.Errorf("cross-event presentation delete error = %q", msg)
+	}
+	// Delete removes DB row and stored file.
+	out = mcpOKTool(t, h, "delete_presentation", map[string]any{"code": "demo-night-abc1", "presentation_id": pid})
+	if out["deleted"] != true || mcpInt(out["id"]) != pid {
+		t.Fatalf("unexpected delete presentation: %+v", out)
+	}
+	if _, err := os.Stat(filepath.Join(MediaDir, stored)); !os.IsNotExist(err) {
+		t.Errorf("stored file should be removed, stat err = %v", err)
+	}
+	if _, err := db.GetPresentation(int64(pid)); err == nil {
+		t.Error("deleted presentation still in DB")
+	}
+	if msg := mcpErrTool(t, h, "delete_presentation", map[string]any{"code": "demo-night-abc1", "presentation_id": pid}); !strings.Contains(msg, "not found") {
+		t.Errorf("second delete error = %q", msg)
+	}
+
+	// Validation for uploads/uploads deletion.
+	if msg := mcpErrTool(t, h, "upload_presentation", map[string]any{"code": "demo-night-abc1", "filename": "", "content_base64": "aGk="}); !strings.Contains(msg, "filename is required") {
+		t.Errorf("empty filename error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "upload_presentation", map[string]any{"code": "demo-night-abc1", "filename": "a.pdf", "content_base64": ""}); !strings.Contains(msg, "content_base64 is required") {
+		t.Errorf("empty content error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "delete_presentation", map[string]any{"code": "demo-night-abc1", "presentation_id": 0}); !strings.Contains(msg, "presentation_id") {
+		t.Errorf("invalid presentation id error = %q", msg)
+	}
+}
+
+func TestMCPSettingsWriteRoundTrip(t *testing.T) {
+	fx, h := mcpWriteFixture(t)
+
+	updated := mcpInvokeTool(t, h, "update_settings", map[string]any{
+		"brand": "MCP Conf", "umami_script_url": "https://analytics.example/script.js",
+		"umami_website_id": "site-42", "tracking_enabled": true,
+	})
+	mcpAssertNoSecrets(t, fx, updated.Raw)
+	if updated.IsError {
+		t.Fatalf("update_settings error: %s", updated.Text)
+	}
+	out := updated.Structured
+	if out["brand"] != "MCP Conf" {
+		t.Fatalf("brand = %v", out["brand"])
+	}
+	analytics, _ := out["analytics"].(map[string]any)
+	if analytics["umami_script_url"] != "https://analytics.example/script.js" ||
+		analytics["umami_website_id"] != "site-42" || analytics["tracking_enabled"] != true {
+		t.Fatalf("unexpected analytics settings: %+v", analytics)
+	}
+	if brand, _ := db.GetBranding(); brand != "MCP Conf" {
+		t.Fatalf("stored brand = %q", brand)
+	}
+	if a, _ := db.GetAnalyticsSettings(); a.UmamiWebsiteID != "site-42" || !a.TrackingEnabled {
+		t.Fatalf("stored analytics = %+v", a)
+	}
+
+	// Partial update preserves the other analytics fields.
+	out = mcpOKTool(t, h, "update_settings", map[string]any{"tracking_enabled": false})
+	analytics, _ = out["analytics"].(map[string]any)
+	if analytics["tracking_enabled"] != false || analytics["umami_website_id"] != "site-42" ||
+		analytics["umami_script_url"] != "https://analytics.example/script.js" || out["brand"] != "MCP Conf" {
+		t.Fatalf("partial update changed unrelated fields: %+v", out)
+	}
+
+	// Validation: empty call, bad URL, and non-safe/credential fields.
+	if msg := mcpErrTool(t, h, "update_settings", map[string]any{}); !strings.Contains(msg, "no settings provided") {
+		t.Errorf("empty settings error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_settings", map[string]any{"umami_script_url": "javascript:alert(1)"}); !strings.Contains(msg, "http(s)") {
+		t.Errorf("bad script url error = %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_settings", map[string]any{"smtp_pass": "hunter2"}); !strings.Contains(msg, "unknown field") {
+		t.Errorf("smtp_pass should be rejected as unknown field, got %q", msg)
+	}
+	if msg := mcpErrTool(t, h, "update_settings", map[string]any{"otel_headers": "Authorization=secret"}); !strings.Contains(msg, "unknown field") {
+		t.Errorf("otel_headers should be rejected as unknown field, got %q", msg)
+	}
+	// Rejected writes leave stored settings intact.
+	if brand, _ := db.GetBranding(); brand != "MCP Conf" {
+		t.Fatalf("brand changed after rejected writes: %q", brand)
+	}
+	if a, _ := db.GetAnalyticsSettings(); a.UmamiWebsiteID != "site-42" {
+		t.Fatalf("analytics changed after rejected writes: %+v", a)
+	}
+
+	// Clearing public analytics URL/ID works explicitly.
+	out = mcpOKTool(t, h, "update_settings", map[string]any{"umami_script_url": "", "umami_website_id": ""})
+	analytics, _ = out["analytics"].(map[string]any)
+	if analytics["umami_script_url"] != "" || analytics["umami_website_id"] != "" {
+		t.Fatalf("analytics not cleared: %+v", analytics)
+	}
+}
+
+func TestMCPWriteRejectsMalformedUnknownAndCookieOnly(t *testing.T) {
+	_, h := mcpWriteFixture(t)
+
+	// Malformed types become tool errors, not RPC errors.
+	cases := []struct {
+		tool string
+		args any
+		want string
+	}{
+		{"create_event", map[string]any{"name": 5}, "invalid tool arguments"},
+		{"update_question", map[string]any{"code": "demo-night-abc1", "question_id": "x"}, "invalid tool arguments"},
+		{"update_qa", map[string]any{"code": "demo-night-abc1", "qa_id": 1, "status": "approved", "extra": true}, "unknown field"},
+		{"update_settings", map[string]any{"tracking_enabled": "yes"}, "invalid tool arguments"},
+	}
+	for _, tc := range cases {
+		out := mcpInvokeTool(t, h, tc.tool, tc.args)
+		if !out.IsError || !strings.Contains(out.Text, tc.want) {
+			t.Errorf("%s args %v: isError=%v text=%q, want %q", tc.tool, tc.args, out.IsError, out.Text, tc.want)
+		}
+	}
+
+	// A real admin session cookie cannot authorize a write tool call: the MCP
+	// route is bearer-only.
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_event","arguments":{"name":"Cookie Event"}}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "session-token-secret"})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("cookie-only write: expected 401, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
