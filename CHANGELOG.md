@@ -1,3 +1,10 @@
+# [1.4.0](https://github.com/martynvdijke/meetup/compare/v1.3.0...v1.4.0) (2026-12-25)
+
+
+### Features
+
+* **mcp:** add admin-scoped write tools ([#65](https://github.com/martynvdijke/meetup/issues/65)) ([214d736](https://github.com/martynvdijke/meetup/commit/214d736ab124ffdb5d2772c4c5f60ebf74c0d35e))
+
 # [1.3.0](https://github.com/martynvdijke/meetup/compare/v1.2.55...v1.3.0) (2026-12-24)
 
 
