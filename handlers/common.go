@@ -241,10 +241,16 @@ func AdminAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u := sessionUser(r)
 		if u == nil {
+			if isMutatingMethod(r.Method) {
+				auditAuthAttempt(r, "", "none", "auth.admin.denied", "route", r.Method+" "+r.URL.Path, "unauthenticated admin request denied: "+r.Method+" "+r.URL.Path, map[string]any{"method": r.Method, "path": r.URL.Path, "reason": "unauthenticated"}, "denied", http.StatusUnauthorized)
+			}
 			jsonError(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		if u.Role != "admin" {
+			if isMutatingMethod(r.Method) {
+				auditUser(r, u, "session", "auth.admin.denied", "route", r.Method+" "+r.URL.Path, u.Username+" ("+u.Role+") denied admin request: "+r.Method+" "+r.URL.Path, map[string]any{"method": r.Method, "path": r.URL.Path, "reason": "insufficient_role"}, "denied", http.StatusForbidden)
+			}
 			jsonError(w, "forbidden", http.StatusForbidden)
 			return
 		}
@@ -277,7 +283,22 @@ func participantID(w http.ResponseWriter, r *http.Request, eventID int64) int64 
 		log.Printf("participant: %v", err)
 		return 0
 	}
+	auditGuest(r, id, "", "participant.create", "participant", strconv.FormatInt(id, 10), "new anonymous participant #"+strconv.FormatInt(id, 10)+" joined event #"+strconv.FormatInt(eventID, 10), map[string]any{"event_id": eventID}, "success", http.StatusOK)
 	return id
+}
+
+// participantIDFromCookie resolves an existing participant from the device
+// cookie without creating one; returns 0 when absent.
+func participantIDFromCookie(r *http.Request) int64 {
+	c, err := r.Cookie(participantCookie)
+	if err != nil || c.Value == "" {
+		return 0
+	}
+	p, err := db.GetParticipantByToken(c.Value)
+	if err != nil || p == nil {
+		return 0
+	}
+	return p.ID
 }
 
 // BroadcastEvent wakes every SSE subscriber of the event so they rebuild state.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,12 +111,14 @@ func AdminCreateEvent(w http.ResponseWriter, r *http.Request) {
 		EventDate   string `json:"event_date"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
+		auditRequest(r, "event.create", "event", "", "event create with invalid body", map[string]any{"reason": "invalid_json"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 	body.Name = strings.TrimSpace(body.Name)
 	body.Code = strings.TrimSpace(body.Code)
 	if body.Name == "" {
+		auditRequest(r, "event.create", "event", "", "event create rejected: name is required", map[string]any{"reason": "name_required"}, "failure", http.StatusBadRequest)
 		jsonError(w, "name is required", http.StatusBadRequest)
 		return
 	}
@@ -138,9 +141,11 @@ func AdminCreateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	ev, err := db.CreateEvent(body.Name, code, body.Description, body.EventDate)
 	if err != nil {
+		auditRequest(r, "event.create", "event", "", "failed to create event "+body.Name, map[string]any{"reason": "create_failed", "name": body.Name, "code": code}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to create event", http.StatusInternalServerError)
 		return
 	}
+	auditRequest(r, "event.create", "event", strconv.FormatInt(ev.ID, 10), "created event #"+strconv.FormatInt(ev.ID, 10)+" "+ev.Name+" ("+ev.Code+")", map[string]any{"event_id": ev.ID, "name": ev.Name, "code": ev.Code, "event_date": ev.EventDate}, "success", http.StatusOK)
 	brand := ensureBranding(ev)
 	writeJSON(w, http.StatusOK, eventDTO(ev, brand))
 }
@@ -164,11 +169,13 @@ func AdminUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := db.GetEventByID(id)
 	if err != nil || existing == nil {
+		auditRequest(r, "event.update", "event", strconv.FormatInt(id, 10), "event update failed: event #"+strconv.FormatInt(id, 10)+" not found", map[string]any{"reason": "not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 	var raw map[string]json.RawMessage
 	if err := decodeJSON(r, &raw); err != nil {
+		auditRequest(r, "event.update", "event", strconv.FormatInt(id, 10), "event update failed for #"+strconv.FormatInt(id, 10)+": invalid json", map[string]any{"reason": "invalid_json"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -233,6 +240,7 @@ func AdminUpdateEvent(w http.ResponseWriter, r *http.Request) {
 		if newCode != "" && newCode != existing.Code {
 			exists, _ := db.EventCodeExists(newCode)
 			if exists {
+				auditRequest(r, "event.update", "event", strconv.FormatInt(id, 10), "event update failed for #"+strconv.FormatInt(id, 10)+": code "+newCode+" already exists", map[string]any{"reason": "code_conflict", "code": newCode}, "failure", http.StatusConflict)
 				jsonError(w, "code already exists", http.StatusConflict)
 				return
 			}
@@ -244,6 +252,7 @@ func AdminUpdateEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(fields) > 0 {
 		if _, err := db.UpdateEvent(id, fields); err != nil {
+			auditRequest(r, "event.update", "event", strconv.FormatInt(id, 10), "event update failed for #"+strconv.FormatInt(id, 10), map[string]any{"reason": "update_failed"}, "failure", http.StatusInternalServerError)
 			jsonError(w, "failed to update", http.StatusInternalServerError)
 			return
 		}
@@ -253,6 +262,21 @@ func AdminUpdateEvent(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
+	changed := make([]string, 0, len(fields)+1)
+	for k := range fields {
+		changed = append(changed, k)
+	}
+	if codeProvided && newCode != "" && newCode != existing.Code {
+		changed = append(changed, "code")
+	}
+	meta := map[string]any{"event_id": id, "changed_fields": changed}
+	if len(fields) > 0 {
+		meta["fields"] = fields
+	}
+	if codeProvided && newCode != "" {
+		meta["code"] = newCode
+	}
+	auditRequest(r, "event.update", "event", strconv.FormatInt(id, 10), "updated event #"+strconv.FormatInt(id, 10)+" "+ev.Name, meta, "success", http.StatusOK)
 	brand := ensureBranding(ev)
 	writeJSON(w, http.StatusOK, eventDTO(ev, brand))
 	BroadcastEvent(id)
@@ -269,13 +293,24 @@ func AdminUpdateEvent(w http.ResponseWriter, r *http.Request) {
 func AdminDeleteEvent(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "id")
 	if id == 0 {
+		auditRequest(r, "event.delete", "event", "", "event delete failed: invalid id", map[string]any{"reason": "invalid_id"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid id", http.StatusBadRequest)
 		return
 	}
+	existing, _ := db.GetEventByID(id)
 	if err := db.DeleteEvent(id); err != nil {
+		auditRequest(r, "event.delete", "event", strconv.FormatInt(id, 10), "failed to delete event #"+strconv.FormatInt(id, 10), map[string]any{"reason": "delete_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to delete", http.StatusInternalServerError)
 		return
 	}
+	meta := map[string]any{"event_id": id}
+	summary := "deleted event #" + strconv.FormatInt(id, 10)
+	if existing != nil {
+		meta["name"] = existing.Name
+		meta["code"] = existing.Code
+		summary = "deleted event #" + strconv.FormatInt(id, 10) + " " + existing.Name + " (" + existing.Code + ")"
+	}
+	auditRequest(r, "event.delete", "event", strconv.FormatInt(id, 10), summary, meta, "success", http.StatusNoContent)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -377,6 +412,7 @@ func AdminCreateQuestion(w http.ResponseWriter, r *http.Request) {
 		MediaType   string   `json:"media_type"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
+		auditRequest(r, "question.create", "question", "", "question create failed in event #"+strconv.FormatInt(eid, 10)+": invalid json", map[string]any{"event_id": eid, "reason": "invalid_json"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
@@ -388,6 +424,7 @@ func AdminCreateQuestion(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Prompt = strings.TrimSpace(body.Prompt)
 	if body.Prompt == "" {
+		auditRequest(r, "question.create", "question", "", "question create rejected in event #"+strconv.FormatInt(eid, 10)+": prompt is required", map[string]any{"event_id": eid, "reason": "prompt_required"}, "failure", http.StatusBadRequest)
 		jsonError(w, "prompt is required", http.StatusBadRequest)
 		return
 	}
@@ -403,10 +440,12 @@ func AdminCreateQuestion(w http.ResponseWriter, r *http.Request) {
 		opts = []string{}
 	}
 	if err := validateQuestionShape(body.Kind, opts); err != nil {
+		auditRequest(r, "question.create", "question", "", "question create rejected in event #"+strconv.FormatInt(eid, 10)+": "+err.Error(), map[string]any{"event_id": eid, "reason": "invalid_question", "detail": err.Error()}, "failure", http.StatusBadRequest)
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if err := validateQuestionMedia(body.MediaURL, body.MediaType); err != nil {
+		auditRequest(r, "question.create", "question", "", "question create rejected in event #"+strconv.FormatInt(eid, 10)+": "+err.Error(), map[string]any{"event_id": eid, "reason": "invalid_media", "detail": err.Error()}, "failure", http.StatusBadRequest)
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -425,9 +464,11 @@ func AdminCreateQuestion(w http.ResponseWriter, r *http.Request) {
 	}
 	q, err := db.CreateQuestion(eid, body.Kind, body.Mode, body.Prompt, opts, isFeedback, showResults, body.Position, strings.TrimSpace(body.MediaURL), strings.TrimSpace(body.MediaType))
 	if err != nil {
+		auditRequest(r, "question.create", "question", "", "failed to create question in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "reason": "create_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to create question", http.StatusInternalServerError)
 		return
 	}
+	auditRequest(r, "question.create", "question", strconv.FormatInt(q.ID, 10), "created question #"+strconv.FormatInt(q.ID, 10)+" ("+q.Kind+") in event #"+strconv.FormatInt(eid, 10)+": "+truncateRunes(q.Prompt, 120), map[string]any{"event_id": eid, "question_id": q.ID, "kind": q.Kind, "mode": q.Mode, "prompt": truncateRunes(q.Prompt, 500), "options": len(opts), "is_feedback": isFeedback, "position": body.Position}, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, questionDTO(*q, true))
 	BroadcastEvent(eid)
 }
@@ -451,10 +492,12 @@ func AdminUpdateQuestion(w http.ResponseWriter, r *http.Request) {
 	}
 	q, err := db.GetQuestion(qid)
 	if err != nil || q == nil {
+		auditRequest(r, "question.update", "question", strconv.FormatInt(qid, 10), "question update failed: question #"+strconv.FormatInt(qid, 10)+" not found", map[string]any{"event_id": eid, "question_id": qid, "reason": "not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 	if q.EventID != eid {
+		auditRequest(r, "question.update", "question", strconv.FormatInt(qid, 10), "question update failed: question #"+strconv.FormatInt(qid, 10)+" does not belong to event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid, "reason": "event_mismatch"}, "failure", http.StatusBadRequest)
 		jsonError(w, "question does not belong to event", http.StatusBadRequest)
 		return
 	}
@@ -559,9 +602,15 @@ func AdminUpdateQuestion(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := db.UpdateQuestion(qid, fields)
 	if err != nil {
+		auditRequest(r, "question.update", "question", strconv.FormatInt(qid, 10), "failed to update question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid, "reason": "update_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to update", http.StatusInternalServerError)
 		return
 	}
+	changed := make([]string, 0, len(fields))
+	for k := range fields {
+		changed = append(changed, k)
+	}
+	auditRequest(r, "question.update", "question", strconv.FormatInt(qid, 10), "updated question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10)+" (fields: "+strings.Join(changed, ", ")+")", map[string]any{"event_id": eid, "question_id": qid, "changed_fields": changed, "fields": fields}, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, questionDTO(*updated, true))
 	BroadcastEvent(eid)
 }
@@ -607,17 +656,20 @@ func AdminUploadQuestionMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := r.ParseMultipartForm(128 << 20); err != nil {
+		auditRequest(r, "question.media.upload", "event", strconv.FormatInt(eid, 10), "question media upload failed for event #"+strconv.FormatInt(eid, 10)+": invalid multipart form", map[string]any{"event_id": eid, "reason": "invalid_form"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid multipart form", http.StatusBadRequest)
 		return
 	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
+		auditRequest(r, "question.media.upload", "event", strconv.FormatInt(eid, 10), "question media upload failed for event #"+strconv.FormatInt(eid, 10)+": file is required", map[string]any{"event_id": eid, "reason": "file_required"}, "failure", http.StatusBadRequest)
 		jsonError(w, "file is required", http.StatusBadRequest)
 		return
 	}
 	defer file.Close()
 	info, ok := questionMediaTypes[sniffMediaType(file, header.Filename)]
 	if !ok {
+		auditRequest(r, "question.media.upload", "event", strconv.FormatInt(eid, 10), "question media upload rejected for event #"+strconv.FormatInt(eid, 10)+": unsupported media type", map[string]any{"event_id": eid, "filename": filepath.Base(header.Filename), "reason": "unsupported_media_type"}, "failure", http.StatusBadRequest)
 		jsonError(w, "unsupported media type (images: jpeg, png, gif, webp, avif; videos: mp4, webm, mov)", http.StatusBadRequest)
 		return
 	}
@@ -626,6 +678,7 @@ func AdminUploadQuestionMedia(w http.ResponseWriter, r *http.Request) {
 		limit = maxVideoMediaBytes
 	}
 	if header.Size > limit {
+		auditRequest(r, "question.media.upload", "event", strconv.FormatInt(eid, 10), "question media upload rejected for event #"+strconv.FormatInt(eid, 10)+": file too large", map[string]any{"event_id": eid, "filename": filepath.Base(header.Filename), "reason": "too_large"}, "failure", http.StatusRequestEntityTooLarge)
 		jsonError(w, fmt.Sprintf("%s uploads are limited to %d MB", info.Kind, limit>>20), http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -640,6 +693,7 @@ func AdminUploadQuestionMedia(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "failed to store media", http.StatusInternalServerError)
 		return
 	}
+	auditRequest(r, "question.media.upload", "media", stored, "uploaded "+info.Kind+" media "+filepath.Base(header.Filename)+" for event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "stored_name": stored, "media_type": info.Kind, "filename": filepath.Base(header.Filename), "size_bytes": header.Size}, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, MediaDTO{
 		URL:       "/media/" + stored,
 		MediaType: info.Kind,
@@ -697,17 +751,28 @@ func sniffMediaBytes(head []byte, filename string) string {
 // @Success  204 "no content"
 // @Router   /api/admin/events/{id}/questions/{qid} [delete]
 func AdminDeleteQuestion(w http.ResponseWriter, r *http.Request) {
+	eid := pathID(r, "id")
 	qid := pathID(r, "qid")
 	if qid == 0 {
+		auditRequest(r, "question.delete", "question", "", "question delete failed in event #"+strconv.FormatInt(eid, 10)+": invalid id", map[string]any{"event_id": eid, "reason": "invalid_id"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid id", http.StatusBadRequest)
 		return
 	}
+	q, _ := db.GetQuestion(qid)
 	if err := db.DeleteQuestion(qid); err != nil {
+		auditRequest(r, "question.delete", "question", strconv.FormatInt(qid, 10), "failed to delete question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid, "reason": "delete_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to delete", http.StatusInternalServerError)
 		return
 	}
+	meta := map[string]any{"event_id": eid, "question_id": qid}
+	summary := "deleted question #" + strconv.FormatInt(qid, 10) + " in event #" + strconv.FormatInt(eid, 10)
+	if q != nil {
+		meta["kind"] = q.Kind
+		meta["prompt"] = truncateRunes(q.Prompt, 200)
+		summary = "deleted question #" + strconv.FormatInt(qid, 10) + " (" + q.Kind + ") in event #" + strconv.FormatInt(eid, 10) + ": " + truncateRunes(q.Prompt, 120)
+	}
+	auditRequest(r, "question.delete", "question", strconv.FormatInt(qid, 10), summary, meta, "success", http.StatusNoContent)
 	w.WriteHeader(http.StatusNoContent)
-	eid := pathID(r, "id")
 	BroadcastEvent(eid)
 }
 
@@ -724,9 +789,11 @@ func AdminActivateQuestion(w http.ResponseWriter, r *http.Request) {
 	eid := pathID(r, "id")
 	qid := pathID(r, "qid")
 	if err := db.ActivateQuestion(eid, qid); err != nil {
+		auditRequest(r, "question.activate", "question", strconv.FormatInt(qid, 10), "failed to activate question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid, "reason": "activate_failed"}, "failure", http.StatusBadRequest)
 		jsonError(w, "failed to activate", http.StatusBadRequest)
 		return
 	}
+	auditRequest(r, "question.activate", "question", strconv.FormatInt(qid, 10), "activated question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid}, "success", http.StatusOK)
 	BroadcastEvent(eid)
 	q, err := db.GetQuestion(qid)
 	if err != nil || q == nil {
@@ -749,9 +816,11 @@ func AdminCloseQuestion(w http.ResponseWriter, r *http.Request) {
 	eid := pathID(r, "id")
 	qid := pathID(r, "qid")
 	if err := db.CloseQuestion(eid, qid); err != nil {
+		auditRequest(r, "question.close", "question", strconv.FormatInt(qid, 10), "failed to close question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid, "reason": "close_failed"}, "failure", http.StatusBadRequest)
 		jsonError(w, "failed to close", http.StatusBadRequest)
 		return
 	}
+	auditRequest(r, "question.close", "question", strconv.FormatInt(qid, 10), "closed question #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "question_id": qid}, "success", http.StatusOK)
 	BroadcastEvent(eid)
 	q, err := db.GetQuestion(qid)
 	if err != nil || q == nil {
@@ -810,13 +879,16 @@ func AdminUpdateQA(w http.ResponseWriter, r *http.Request) {
 	body.Status = strings.TrimSpace(body.Status)
 	allowed := map[string]bool{"approved": true, "hidden": true, "answered": true}
 	if !allowed[body.Status] {
+		auditRequest(r, "qa.update", "qa", strconv.FormatInt(qid, 10), "Q&A update rejected for #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10)+": invalid status", map[string]any{"event_id": eid, "qa_id": qid, "reason": "invalid_status"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid status", http.StatusBadRequest)
 		return
 	}
 	if err := db.UpdateQAStatus(qid, body.Status); err != nil {
+		auditRequest(r, "qa.update", "qa", strconv.FormatInt(qid, 10), "failed to update Q&A #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "qa_id": qid, "status": body.Status, "reason": "update_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to update", http.StatusInternalServerError)
 		return
 	}
+	auditRequest(r, "qa.update", "qa", strconv.FormatInt(qid, 10), "set Q&A #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10)+" to "+body.Status, map[string]any{"event_id": eid, "qa_id": qid, "status": body.Status}, "success", http.StatusOK)
 	BroadcastEvent(eid)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -831,13 +903,23 @@ func AdminUpdateQA(w http.ResponseWriter, r *http.Request) {
 // @Success  204 "no content"
 // @Router   /api/admin/events/{id}/qa/{qid} [delete]
 func AdminDeleteQA(w http.ResponseWriter, r *http.Request) {
+	eid := pathID(r, "id")
 	qid := pathID(r, "qid")
+	existing, _ := db.GetQA(qid)
 	if err := db.DeleteQA(qid); err != nil {
+		auditRequest(r, "qa.delete", "qa", strconv.FormatInt(qid, 10), "failed to delete Q&A #"+strconv.FormatInt(qid, 10)+" in event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "qa_id": qid, "reason": "delete_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to delete", http.StatusInternalServerError)
 		return
 	}
+	meta := map[string]any{"event_id": eid, "qa_id": qid}
+	summary := "deleted Q&A #" + strconv.FormatInt(qid, 10) + " in event #" + strconv.FormatInt(eid, 10)
+	if existing != nil {
+		meta["author"] = existing.Author
+		meta["body"] = truncateRunes(existing.Body, 200)
+		summary = "deleted Q&A #" + strconv.FormatInt(qid, 10) + " in event #" + strconv.FormatInt(eid, 10) + ": " + truncateRunes(existing.Body, 120)
+	}
+	auditRequest(r, "qa.delete", "qa", strconv.FormatInt(qid, 10), summary, meta, "success", http.StatusNoContent)
 	w.WriteHeader(http.StatusNoContent)
-	eid := pathID(r, "id")
 	BroadcastEvent(eid)
 }
 
@@ -887,6 +969,7 @@ func AdminUploadPresentation(w http.ResponseWriter, r *http.Request) {
 	eid := pathID(r, "id")
 	// limit ~200MB
 	if err := r.ParseMultipartForm(200 << 20); err != nil {
+		auditRequest(r, "presentation.create", "presentation", "", "presentation upload failed for event #"+strconv.FormatInt(eid, 10)+": invalid multipart form", map[string]any{"event_id": eid, "reason": "invalid_form"}, "failure", http.StatusBadRequest)
 		jsonError(w, "file too large", http.StatusBadRequest)
 		return
 	}
@@ -894,6 +977,7 @@ func AdminUploadPresentation(w http.ResponseWriter, r *http.Request) {
 	speaker := strings.TrimSpace(r.FormValue("speaker"))
 	file, header, err := r.FormFile("file")
 	if err != nil || header == nil {
+		auditRequest(r, "presentation.create", "presentation", "", "presentation upload failed for event #"+strconv.FormatInt(eid, 10)+": file is required", map[string]any{"event_id": eid, "reason": "file_required"}, "failure", http.StatusBadRequest)
 		jsonError(w, "file is required", http.StatusBadRequest)
 		return
 	}
@@ -929,6 +1013,7 @@ func AdminUploadPresentation(w http.ResponseWriter, r *http.Request) {
 	p, err := db.CreatePresentation(eid, title, speaker, displayFilename, size)
 	if err != nil {
 		_ = os.Remove(dest)
+		auditRequest(r, "presentation.create", "presentation", "", "presentation upload failed for event #"+strconv.FormatInt(eid, 10)+": "+displayFilename, map[string]any{"event_id": eid, "filename": displayFilename, "reason": "create_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to create presentation", http.StatusInternalServerError)
 		return
 	}
@@ -960,6 +1045,7 @@ func AdminUploadPresentation(w http.ResponseWriter, r *http.Request) {
 		_, _ = db.DB.Exec("UPDATE presentations SET filename=? WHERE id=?", storedName, p.ID)
 	}
 	// Return DTO with original filename for display but URL still works
+	auditRequest(r, "presentation.create", "presentation", strconv.FormatInt(p.ID, 10), "uploaded presentation #"+strconv.FormatInt(p.ID, 10)+" \""+title+"\" to event #"+strconv.FormatInt(eid, 10), map[string]any{"event_id": eid, "presentation_id": p.ID, "title": title, "speaker": speaker, "filename": displayFilename, "size_bytes": size}, "success", http.StatusOK)
 	dto := presentationDTO(*p, code)
 	dto.Filename = displayFilename
 	dto.Size = size
@@ -979,15 +1065,18 @@ func AdminDeletePresentation(w http.ResponseWriter, r *http.Request) {
 	pid := pathID(r, "pid")
 	p, err := db.GetPresentation(pid)
 	if err != nil || p == nil {
+		auditRequest(r, "presentation.delete", "presentation", strconv.FormatInt(pid, 10), "presentation delete failed: presentation #"+strconv.FormatInt(pid, 10)+" not found", map[string]any{"presentation_id": pid, "reason": "not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "not found", http.StatusNotFound)
 		return
 	}
 	if err := db.DeletePresentation(pid); err != nil {
+		auditRequest(r, "presentation.delete", "presentation", strconv.FormatInt(pid, 10), "failed to delete presentation #"+strconv.FormatInt(pid, 10), map[string]any{"event_id": p.EventID, "presentation_id": pid, "reason": "delete_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to delete", http.StatusInternalServerError)
 		return
 	}
 	// remove stored file; p.Filename may be storedName or original
 	_ = os.Remove(filepath.Join(MediaDir, p.Filename))
+	auditRequest(r, "presentation.delete", "presentation", strconv.FormatInt(pid, 10), "deleted presentation #"+strconv.FormatInt(pid, 10)+" \""+p.Title+"\" from event #"+strconv.FormatInt(p.EventID, 10), map[string]any{"event_id": p.EventID, "presentation_id": pid, "title": p.Title, "filename": p.Filename}, "success", http.StatusNoContent)
 	// also try to clean any file that might be the stored one if filename was original — scan not needed
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1080,9 +1169,11 @@ func AdminUpdateAnalyticsSettings(w http.ResponseWriter, r *http.Request) {
 		enabled = *body.TrackingEnabled
 	}
 	if err := db.UpdateAnalyticsSettings(body.UmamiScriptURL, body.UmamiWebsiteID, enabled); err != nil {
+		auditRequest(r, "settings.analytics.update", "settings", "analytics", "failed to update analytics settings", map[string]any{"reason": "update_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "failed to update", http.StatusInternalServerError)
 		return
 	}
+	auditRequest(r, "settings.analytics.update", "settings", "analytics", "updated analytics settings (tracking_enabled="+strconv.FormatBool(enabled)+")", map[string]any{"umami_script_url": body.UmamiScriptURL, "umami_website_id": body.UmamiWebsiteID, "tracking_enabled": enabled}, "success", http.StatusOK)
 	s, _ := db.GetAnalyticsSettings()
 	writeJSON(w, http.StatusOK, analyticsDTO(s))
 }
@@ -1116,7 +1207,11 @@ func AdminUpdateBranding(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	_ = db.UpdateBranding(body.Brand)
+	if err := db.UpdateBranding(body.Brand); err != nil {
+		auditRequest(r, "settings.branding.update", "settings", "branding", "failed to update branding", map[string]any{"reason": "update_failed"}, "failure", http.StatusInternalServerError)
+	} else {
+		auditRequest(r, "settings.branding.update", "settings", "branding", "updated branding to \""+body.Brand+"\"", map[string]any{"brand": body.Brand}, "success", http.StatusOK)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"brand": body.Brand})
 }
 
@@ -1206,13 +1301,17 @@ func AdminUpdateOTelSettings(w http.ResponseWriter, r *http.Request) {
 	if req.Endpoint != "" {
 		u, err := url.Parse(req.Endpoint)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			auditRequest(r, "settings.otel.update", "settings", "otel", "OTel settings update rejected: invalid endpoint", map[string]any{"reason": "invalid_endpoint"}, "failure", http.StatusBadRequest)
 			jsonError(w, "endpoint must be an http(s) url", http.StatusBadRequest)
 			return
 		}
 	}
 	if err := db.UpdateOTelSettings(req.Endpoint, req.ServiceName, req.Headers); err != nil {
+		auditRequest(r, "settings.otel.update", "settings", "otel", "failed to update OTel settings", map[string]any{"reason": "update_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "could not save settings", http.StatusInternalServerError)
 		return
 	}
+	// Never store header values: they can carry collector credentials.
+	auditRequest(r, "settings.otel.update", "settings", "otel", "updated OTel settings (endpoint="+req.Endpoint+", service="+req.ServiceName+")", map[string]any{"endpoint": req.Endpoint, "service_name": req.ServiceName, "headers_set": req.Headers != ""}, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, otelSettingsDTO())
 }

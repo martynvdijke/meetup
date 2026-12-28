@@ -70,6 +70,25 @@ func MCPAuth(next http.Handler) http.Handler {
 		provided := mcpBearerToken(r)
 		if expected == "" || provided == "" ||
 			subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			reason := "invalid_token"
+			if expected == "" {
+				reason = "mcp_disabled"
+			} else if provided == "" {
+				reason = "missing_token"
+			}
+			recordAuditEntry(r, db.AuditEntry{
+				ActorType:     "api_token",
+				ActorID:       "mcp",
+				ActorUsername: "mcp",
+				AuthMethod:    "bearer",
+				Action:        "auth.mcp.unauthorized",
+				EntityType:    "route",
+				EntityID:      "/api/mcp",
+				Summary:       "MCP request rejected: " + reason,
+				Metadata:      auditMeta(map[string]any{"reason": reason}),
+				Outcome:       "denied",
+				HTTPStatus:    http.StatusUnauthorized,
+			})
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeMCPJSON(w, http.StatusUnauthorized, rpcResponse{
 				JSONRPC: "2.0",
@@ -138,6 +157,7 @@ func writeMCPJSON(w http.ResponseWriter, status int, v any) {
 // Streamable HTTP: POST carries requests and notifications; other methods get
 // 405 with "Allow: POST" (as permitted by the MCP spec).
 func MCP(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(withAuditRequest(r.Context(), r))
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		writeMCPJSON(w, http.StatusMethodNotAllowed, rpcResponse{
@@ -676,9 +696,22 @@ func mcpStatsDTO(s *db.StatsSummary) mcpStats {
 func mcpCallTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, error) {
 	if mcpWriteTools[name] {
 		if err := requireMCPAdmin(ctx); err != nil {
+			auditMCP(ctx, name, rawArgs, "denied", err.Error(), 403)
 			return nil, err
 		}
 	}
+	result, err := mcpDispatchTool(ctx, name, rawArgs)
+	if mcpWriteTools[name] {
+		if err != nil {
+			auditMCP(ctx, name, rawArgs, "failure", err.Error(), 400)
+		} else {
+			auditMCP(ctx, name, rawArgs, "success", "", 200)
+		}
+	}
+	return result, err
+}
+
+func mcpDispatchTool(ctx context.Context, name string, rawArgs json.RawMessage) (any, error) {
 	switch name {
 	case "list_events":
 		return mcpToolListEvents(rawArgs)

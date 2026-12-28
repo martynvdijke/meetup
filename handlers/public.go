@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,50 +156,61 @@ func EventStream(w http.ResponseWriter, r *http.Request) {
 // @Router   /api/events/{code}/answers [post]
 func SubmitAnswer(w http.ResponseWriter, r *http.Request) {
 	if !AllowAnonymousWrite(r) {
+		auditGuest(r, 0, "", "answer.submit", "question", "", "answer submission rate limited", map[string]any{"reason": "rate_limited"}, "denied", http.StatusTooManyRequests)
 		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	ev, err := eventByCode(r)
 	if err != nil || ev == nil {
+		auditGuest(r, 0, "", "answer.submit", "event", r.PathValue("code"), "answer submitted for unknown event "+r.PathValue("code"), map[string]any{"reason": "event_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "event not found", http.StatusNotFound)
 		return
 	}
 	var req AnswerRequest
 	if err := decodeJSON(r, &req); err != nil {
+		auditGuest(r, 0, "", "answer.submit", "question", "", "answer submission with invalid body for event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "invalid_request"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	if req.QuestionID == 0 {
+		auditGuest(r, 0, "", "answer.submit", "question", "", "answer submission without question_id for event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "missing_question_id"}, "failure", http.StatusBadRequest)
 		jsonError(w, "question_id is required", http.StatusBadRequest)
 		return
 	}
 	q, err := db.GetQuestion(req.QuestionID)
 	if err != nil || q == nil {
+		auditGuest(r, 0, "", "answer.submit", "question", strconv.FormatInt(req.QuestionID, 10), "answer submitted for unknown question #"+strconv.FormatInt(req.QuestionID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": req.QuestionID, "reason": "question_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "question not found", http.StatusNotFound)
 		return
 	}
 	if q.EventID != ev.ID {
+		auditGuest(r, 0, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "answer submitted for question #"+strconv.FormatInt(q.ID, 10)+" outside event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "reason": "question_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "question not found", http.StatusNotFound)
 		return
 	}
 	if q.Status != "live" && !q.IsFeedback {
+		auditGuest(r, 0, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "answer rejected: question #"+strconv.FormatInt(q.ID, 10)+" is not live in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "reason": "question_not_live"}, "failure", http.StatusBadRequest)
 		jsonError(w, "question is not live", http.StatusBadRequest)
 		return
 	}
 	val, err := db.ValidateAnswer(q.Kind, q.Options, req.Value)
 	if err != nil {
+		auditGuest(r, 0, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "invalid answer for question #"+strconv.FormatInt(q.ID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "reason": "invalid_answer"}, "failure", http.StatusBadRequest)
 		jsonError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pid := participantID(w, r, ev.ID)
 	if pid == 0 {
+		auditGuest(r, 0, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "answer failed: could not identify participant for event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "reason": "participant_unknown"}, "failure", http.StatusBadRequest)
 		jsonError(w, "could not identify participant", http.StatusBadRequest)
 		return
 	}
 	if err := db.UpsertAnswer(q.ID, pid, val); err != nil {
+		auditGuest(r, pid, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "answer failed to save for question #"+strconv.FormatInt(q.ID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "reason": "save_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "could not save answer", http.StatusInternalServerError)
 		return
 	}
+	auditGuest(r, pid, "", "answer.submit", "question", strconv.FormatInt(q.ID, 10), "participant #"+strconv.FormatInt(pid, 10)+" answered question #"+strconv.FormatInt(q.ID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "question_id": q.ID, "question_kind": q.Kind, "value": truncateRunes(val, 500)}, "success", http.StatusOK)
 	BroadcastEvent(ev.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -254,21 +266,25 @@ func ListPublicQA(w http.ResponseWriter, r *http.Request) {
 // @Router   /api/events/{code}/qa [post]
 func CreateQA(w http.ResponseWriter, r *http.Request) {
 	if !AllowAnonymousWrite(r) {
+		auditGuest(r, 0, "", "qa.create", "qa", "", "Q&A submission rate limited", map[string]any{"reason": "rate_limited"}, "denied", http.StatusTooManyRequests)
 		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	ev, err := eventByCode(r)
 	if err != nil || ev == nil {
+		auditGuest(r, 0, "", "qa.create", "event", r.PathValue("code"), "Q&A submitted for unknown event "+r.PathValue("code"), map[string]any{"reason": "event_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "event not found", http.StatusNotFound)
 		return
 	}
 	var req QARequest
 	if err := decodeJSON(r, &req); err != nil {
+		auditGuest(r, 0, "", "qa.create", "qa", "", "Q&A submission with invalid body for event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "invalid_request"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	body := strings.TrimSpace(req.Body)
 	if body == "" {
+		auditGuest(r, 0, strings.TrimSpace(req.Author), "qa.create", "qa", "", "Q&A submission rejected: empty body in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "empty_body"}, "failure", http.StatusBadRequest)
 		jsonError(w, "body is required", http.StatusBadRequest)
 		return
 	}
@@ -281,9 +297,15 @@ func CreateQA(w http.ResponseWriter, r *http.Request) {
 	}
 	qa, err := db.CreateQA(ev.ID, body, author)
 	if err != nil {
+		auditGuest(r, participantIDFromCookie(r), author, "qa.create", "qa", "", "Q&A submission failed to save in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "save_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "could not create question", http.StatusInternalServerError)
 		return
 	}
+	who := author
+	if who == "" {
+		who = "anonymous"
+	}
+	auditGuest(r, participantIDFromCookie(r), author, "qa.create", "qa", strconv.FormatInt(qa.ID, 10), who+" submitted Q&A #"+strconv.FormatInt(qa.ID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qa.ID, "author": author, "body": body}, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, map[string]any{"id": qa.ID, "status": "pending"})
 }
 
@@ -299,38 +321,50 @@ func CreateQA(w http.ResponseWriter, r *http.Request) {
 // @Router   /api/events/{code}/qa/{id}/vote [post]
 func VoteQA(w http.ResponseWriter, r *http.Request) {
 	if !AllowAnonymousWrite(r) {
+		auditGuest(r, 0, "", "qa.vote", "qa", r.PathValue("id"), "Q&A vote rate limited", map[string]any{"reason": "rate_limited"}, "denied", http.StatusTooManyRequests)
 		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
 	ev, err := eventByCode(r)
 	if err != nil || ev == nil {
+		auditGuest(r, 0, "", "qa.vote", "event", r.PathValue("code"), "Q&A vote for unknown event "+r.PathValue("code"), map[string]any{"reason": "event_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "event not found", http.StatusNotFound)
 		return
 	}
 	qaID := pathID(r, "id")
 	if qaID == 0 {
+		auditGuest(r, 0, "", "qa.vote", "qa", "", "Q&A vote with invalid qa id in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "reason": "invalid_qa_id"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid qa id", http.StatusBadRequest)
 		return
 	}
 	qa, err := db.GetQA(qaID)
 	if err != nil || qa == nil {
+		auditGuest(r, 0, "", "qa.vote", "qa", strconv.FormatInt(qaID, 10), "Q&A vote for unknown Q&A #"+strconv.FormatInt(qaID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qaID, "reason": "qa_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "question not found", http.StatusNotFound)
 		return
 	}
 	if qa.EventID != ev.ID {
+		auditGuest(r, 0, "", "qa.vote", "qa", strconv.FormatInt(qaID, 10), "Q&A vote for Q&A #"+strconv.FormatInt(qaID, 10)+" outside event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qaID, "reason": "qa_not_found"}, "failure", http.StatusNotFound)
 		jsonError(w, "question not found", http.StatusNotFound)
 		return
 	}
 	pid := participantID(w, r, ev.ID)
 	if pid == 0 {
+		auditGuest(r, 0, "", "qa.vote", "qa", strconv.FormatInt(qaID, 10), "Q&A vote failed: could not identify participant in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qaID, "reason": "participant_unknown"}, "failure", http.StatusBadRequest)
 		jsonError(w, "could not identify participant", http.StatusBadRequest)
 		return
 	}
 	votes, voted, err := db.ToggleVote(qaID, pid)
 	if err != nil {
+		auditGuest(r, pid, "", "qa.vote", "qa", strconv.FormatInt(qaID, 10), "Q&A vote failed to save for Q&A #"+strconv.FormatInt(qaID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qaID, "reason": "save_failed"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "could not vote", http.StatusInternalServerError)
 		return
 	}
+	verb := "voted for"
+	if !voted {
+		verb = "removed vote from"
+	}
+	auditGuest(r, pid, "", "qa.vote", "qa", strconv.FormatInt(qaID, 10), "participant #"+strconv.FormatInt(pid, 10)+" "+verb+" Q&A #"+strconv.FormatInt(qaID, 10)+" in event "+ev.Code, map[string]any{"event_id": ev.ID, "event_code": ev.Code, "qa_id": qaID, "votes": votes, "voted": voted}, "success", http.StatusOK)
 	BroadcastEvent(ev.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "votes": votes, "voted": voted})
 }

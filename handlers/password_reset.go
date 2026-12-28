@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,20 +41,6 @@ func checkRateLimit(ip string) bool {
 	return true
 }
 
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
-			return ip
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 func hashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
@@ -63,6 +49,7 @@ func hashToken(token string) string {
 // ForgotPassword POST /api/auth/forgot {email|username}
 func ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	if !checkRateLimit(clientIP(r)) {
+		auditAuthAttempt(r, "", "password", "auth.password.reset_request", "user", "", "password reset request rate limited", map[string]any{"reason": "rate_limited"}, "denied", http.StatusTooManyRequests)
 		jsonError(w, "too many requests", http.StatusTooManyRequests)
 		return
 	}
@@ -72,6 +59,7 @@ func ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		// support raw string also
+		auditAuthAttempt(r, "", "password", "auth.password.reset_request", "user", "", "password reset request with invalid body", map[string]any{"reason": "invalid_request"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -84,19 +72,23 @@ func ForgotPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"message": "If an account exists, a reset email has been sent."})
 	}
 	if identifier == "" {
+		auditAuthAttempt(r, "", "password", "auth.password.reset_request", "user", "", "password reset request without identifier", map[string]any{"reason": "missing_identifier"}, "failure", http.StatusOK)
 		genericOK()
 		return
 	}
 	user, err := db.GetUserByEmail(identifier)
 	if err != nil {
 		if err == sql.ErrNoRows {
+			auditAuthAttempt(r, identifier, "password", "auth.password.reset_request", "user", "", "password reset requested for unknown identifier "+identifier, map[string]any{"reason": "unknown_identifier"}, "failure", http.StatusOK)
 			genericOK()
 			return
 		}
+		auditAuthAttempt(r, identifier, "password", "auth.password.reset_request", "user", "", "password reset lookup failed for "+identifier, map[string]any{"reason": "lookup_error"}, "failure", http.StatusOK)
 		genericOK()
 		return
 	}
 	if user == nil {
+		auditAuthAttempt(r, identifier, "password", "auth.password.reset_request", "user", "", "password reset requested for unknown identifier "+identifier, map[string]any{"reason": "unknown_identifier"}, "failure", http.StatusOK)
 		genericOK()
 		return
 	}
@@ -117,6 +109,7 @@ func ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// if username is not an email, we still try but if no @, skip send but still generic ok
 	if !strings.Contains(to, "@") {
+		auditUser(r, user, "password", "auth.password.reset_request", "user", strconv.FormatInt(user.ID, 10), "password reset requested for "+user.Username+" (no email address on file)", map[string]any{"email_sent": false}, "success", http.StatusOK)
 		genericOK()
 		return
 	}
@@ -126,7 +119,8 @@ func ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// env PUBLIC_BASE_URL overrides
 	// send async but ignore error for enumeration
-	_ = SendPasswordResetEmail(to, token, base)
+	sendErr := SendPasswordResetEmail(to, token, base)
+	auditUser(r, user, "password", "auth.password.reset_request", "user", strconv.FormatInt(user.ID, 10), "password reset requested for "+user.Username, map[string]any{"email_sent": sendErr == nil}, "success", http.StatusOK)
 	genericOK()
 }
 
@@ -137,35 +131,47 @@ func ResetPassword(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
+		auditAuthAttempt(r, "", "password", "auth.password.reset", "user", "", "password reset with invalid body", map[string]any{"reason": "invalid_request"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid request", http.StatusBadRequest)
 		return
 	}
 	req.Token = strings.TrimSpace(req.Token)
 	if req.Token == "" {
+		auditAuthAttempt(r, "", "password", "auth.password.reset", "user", "", "password reset without token", map[string]any{"reason": "missing_token"}, "failure", http.StatusBadRequest)
 		jsonError(w, "token required", http.StatusBadRequest)
 		return
 	}
 	if len(req.Password) < 8 {
+		auditAuthAttempt(r, "", "password", "auth.password.reset", "user", "", "password reset rejected: weak password", map[string]any{"reason": "weak_password"}, "failure", http.StatusBadRequest)
 		jsonError(w, "password must be at least 8 characters", http.StatusBadRequest)
 		return
 	}
 	h := hashToken(req.Token)
 	userID, _, err := db.GetValidPasswordResetToken(h)
 	if err != nil {
+		auditAuthAttempt(r, "", "password", "auth.password.reset", "user", "", "password reset with invalid or expired token", map[string]any{"reason": "invalid_token"}, "failure", http.StatusBadRequest)
 		jsonError(w, "invalid or expired token", http.StatusBadRequest)
 		return
 	}
+	user, _ := db.GetUserByID(userID)
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
+		auditUser(r, user, "password", "auth.password.reset", "user", strconv.FormatInt(userID, 10), "password reset failed for user #"+strconv.FormatInt(userID, 10), map[string]any{"reason": "internal_error"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	if err := db.UpdateUserPasswordHash(userID, string(hash)); err != nil {
+		auditUser(r, user, "password", "auth.password.reset", "user", strconv.FormatInt(userID, 10), "password reset failed for user #"+strconv.FormatInt(userID, 10), map[string]any{"reason": "internal_error"}, "failure", http.StatusInternalServerError)
 		jsonError(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 	_ = db.MarkPasswordResetTokenUsed(h)
 	_ = db.DeletePasswordResetTokensForUser(userID)
+	name := "user #" + strconv.FormatInt(userID, 10)
+	if user != nil {
+		name = user.Username
+	}
+	auditUser(r, user, "password", "auth.password.reset", "user", strconv.FormatInt(userID, 10), "password reset completed for "+name, nil, "success", http.StatusOK)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
