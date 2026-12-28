@@ -1,3 +1,10 @@
+# [1.5.0](https://github.com/martynvdijke/meetup/compare/v1.4.0...v1.5.0) (2026-12-28)
+
+
+### Features
+
+* add account and operation audit logging ([#66](https://github.com/martynvdijke/meetup/issues/66)) ([d79d81f](https://github.com/martynvdijke/meetup/commit/d79d81f908a2365e70371b81385382de14103ad4))
+
 # [1.4.0](https://github.com/martynvdijke/meetup/compare/v1.3.0...v1.4.0) (2026-12-25)
 
 
