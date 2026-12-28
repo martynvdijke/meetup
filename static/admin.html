@@ -70,6 +70,7 @@
       <button type="button" data-view="slides"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6"/></svg> Slides</button>
       <button type="button" data-view="results"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 20V10"/><path d="M12 20V4"/><path d="M6 20v-6"/></svg> Results</button>
       <button type="button" data-view="stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/></svg> Stats</button>
+      <button type="button" data-view="audit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg> Audit</button>
       <button type="button" data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 1v2"/><path d="M12 21v2"/><path d="M4.22 4.22l1.42 1.42"/><path d="M18.36 18.36l1.42 1.42"/><path d="M1 12h2"/><path d="M21 12h2"/></svg> Settings</button>
     </nav>
     <div class="mt-auto p-3.5 border-t border-white/10 grid gap-2.5">
@@ -209,6 +210,37 @@
         <div id="stats-questions" class="stack mt-3"></div>
         <div id="stats-feedback" class="mt-3 text-[#9AA0B8] text-[0.9rem]"></div>
         <div class="text-[#9AA0B8] text-[0.8rem] mt-3" id="stats-live">Live updates: off</div>
+      </div>
+    </section>
+
+    <!-- Audit panel -->
+    <section data-panel="audit" class="hidden" aria-labelledby="audit-title">
+      <div class="admin-top">
+        <div><h2 id="audit-title" class="section-title">Audit log</h2><p class="section-sub">Account and operation trail: who did what, from which IP, and with what outcome.</p></div>
+        <span class="pill" id="audit-total">—</span>
+      </div>
+      <div class="glass card-pad mb-4">
+        <form id="form-audit-filter" class="grid gap-3">
+          <div class="form-row cols2">
+            <div class="field"><label for="au-actor">Actor</label><input id="au-actor" class="input" placeholder="username or id"></div>
+            <div class="field"><label for="au-action">Action</label><input id="au-action" class="input" placeholder="e.g. auth.login.success"></div>
+          </div>
+          <div class="form-row cols2">
+            <div class="field"><label for="au-entity">Entity type</label><input id="au-entity" class="input" placeholder="event, question, qa…"></div>
+            <div class="field"><label for="au-ip">IP</label><input id="au-ip" class="input" placeholder="203.0.113.10"></div>
+          </div>
+          <div class="form-row cols2">
+            <div class="field"><label for="au-from">From</label><input id="au-from" class="input" type="date"></div>
+            <div class="field"><label for="au-to">To</label><input id="au-to" class="input" type="date"></div>
+          </div>
+          <div class="inline gap-2">
+            <button class="btn btn-primary" type="submit">Filter</button>
+            <button class="btn btn-ghost btn-small" type="button" id="btn-audit-reset">Reset</button>
+          </div>
+        </form>
+      </div>
+      <div class="glass card-pad">
+        <div id="audit-table" class="text-[#9AA0B8] text-[0.9rem]">Loading…</div>
       </div>
     </section>
 

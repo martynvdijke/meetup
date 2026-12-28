@@ -138,6 +138,7 @@ func main() {
 	adminMux.HandleFunc("GET /api/admin/settings/email", handlers.AdminGetEmailSettings)
 	adminMux.HandleFunc("PUT /api/admin/settings/email", handlers.AdminUpdateEmailSettings)
 	adminMux.HandleFunc("POST /api/admin/settings/email/test", handlers.AdminTestEmailSettings)
+	adminMux.HandleFunc("GET /api/admin/audit", handlers.AdminListAudit)
 	adminMux.HandleFunc("GET /api/admin/settings/otel", handlers.AdminGetOTelSettings)
 	adminMux.HandleFunc("PUT /api/admin/settings/otel", handlers.AdminUpdateOTelSettings)
 	for _, method := range []string{"GET", "POST", "PATCH", "DELETE", "PUT"} {
@@ -179,7 +180,7 @@ func main() {
 		}
 	}()
 
-	handler := otelhttp.NewHandler(withMiddleware(mux), otelServiceName(),
+	handler := otelhttp.NewHandler(withMiddleware(handlers.AuditMiddleware(mux)), otelServiceName(),
 		otelhttp.WithServerName(otelServiceName()))
 
 	// Drain in-flight requests and flush telemetry on SIGINT/SIGTERM.

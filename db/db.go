@@ -307,6 +307,34 @@ func migrate() error {
 	if err != nil {
 		return err
 	}
+	if _, err := DB.Exec(`
+		CREATE TABLE IF NOT EXISTS audit_log (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			created_at TEXT NOT NULL DEFAULT '',
+			actor_type TEXT NOT NULL DEFAULT '',
+			actor_id TEXT NOT NULL DEFAULT '',
+			actor_username TEXT NOT NULL DEFAULT '',
+			actor_role TEXT NOT NULL DEFAULT '',
+			auth_method TEXT NOT NULL DEFAULT '',
+			ip TEXT NOT NULL DEFAULT '',
+			user_agent TEXT NOT NULL DEFAULT '',
+			action TEXT NOT NULL,
+			entity_type TEXT NOT NULL DEFAULT '',
+			entity_id TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			metadata TEXT NOT NULL DEFAULT '{}',
+			outcome TEXT NOT NULL DEFAULT 'success',
+			http_status INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_log(created_at);
+		CREATE INDEX IF NOT EXISTS idx_audit_actor_username ON audit_log(actor_username);
+		CREATE INDEX IF NOT EXISTS idx_audit_actor_id ON audit_log(actor_id);
+		CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action);
+		CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id);
+		CREATE INDEX IF NOT EXISTS idx_audit_ip ON audit_log(ip);
+	`); err != nil {
+		return err
+	}
 	return nil
 }
 

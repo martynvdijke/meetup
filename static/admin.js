@@ -133,6 +133,7 @@
     if(name==='slides' && state.selectedId) loadSlides(state.selectedId);
     if(name==='results' && state.selectedId) loadResults(state.selectedId);
     if(name==='stats') loadStats();
+    if(name==='audit') loadAudit();
     if(name!=='stats') closeStatsStream();
   }
   navBtns.forEach(function(b){ b.addEventListener('click', function(){ setView(b.getAttribute('data-view')); }); });
@@ -843,6 +844,69 @@
       fetch('/api/auth/forgot',{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({email:email})}).then(function(r){ return r.json(); }).then(function(){ msg.textContent='If an account exists, a reset email has been sent.'; toast('If an account exists, email sent'); }).catch(function(err){ msg.textContent=err.message||'Failed'; });
     });
   }
+
+
+  // audit log
+  var auditLoaded=false;
+  function loadAudit(){
+    var params=[];
+    var fields={actor:'au-actor', action:'au-action', entity_type:'au-entity', ip:'au-ip', from:'au-from', to:'au-to'};
+    Object.keys(fields).forEach(function(key){
+      var el=document.getElementById(fields[key]);
+      if(el && el.value.trim()) params.push(key+'='+encodeURIComponent(el.value.trim()));
+    });
+    var wrap=document.getElementById('audit-table');
+    if(!wrap) return;
+    wrap.textContent='Loading…';
+    api('/api/admin/audit'+(params.length?'?'+params.join('&'):'')).then(function(j){
+      auditLoaded=true;
+      var entries=(j && j.entries) || [];
+      var total=(j && j.total) || 0;
+      var tot=document.getElementById('audit-total'); if(tot) tot.textContent=total+' entries';
+      if(!entries.length){ wrap.textContent='No audit entries match.'; return; }
+      var table=document.createElement('table');
+      table.className='w-full text-left';
+      table.style.borderCollapse='collapse';
+      table.style.fontSize='0.82rem';
+      var thead=document.createElement('thead');
+      var hr=document.createElement('tr');
+      ['Time','Actor','IP','Action','Entity','Summary','Status','Details'].forEach(function(h){
+        var th=document.createElement('th'); th.textContent=h; th.style.padding='6px 8px'; th.style.borderBottom='1px solid rgba(255,255,255,.12)'; hr.appendChild(th);
+      });
+      thead.appendChild(hr); table.appendChild(thead);
+      var tb=document.createElement('tbody');
+      entries.forEach(function(e){
+        var tr=document.createElement('tr');
+        tr.style.borderBottom='1px solid rgba(255,255,255,.06)';
+        var t=new Date(e.created_at);
+        var actor=(e.actor_username||'—')+(e.actor_role?' ('+e.actor_role+')':'');
+        if(e.actor_id && e.actor_id!==e.actor_username) actor+=' #'+e.actor_id;
+        var entity=(e.entity_type||'')+(e.entity_id?' #'+e.entity_id:'');
+        var cells=[isNaN(t)?e.created_at:t.toLocaleString(), actor, e.ip||'—', e.action, entity||'—', e.summary||'—', e.outcome+(e.http_status?' '+e.http_status:'')];
+        cells.forEach(function(v){
+          var td=document.createElement('td'); td.textContent=v; td.style.padding='6px 8px'; td.style.verticalAlign='top'; tr.appendChild(td);
+        });
+        var tdMeta=document.createElement('td'); tdMeta.style.padding='6px 8px'; tdMeta.style.verticalAlign='top';
+        if(e.metadata && e.metadata!=='{}'){
+          var det=document.createElement('details');
+          var sum=document.createElement('summary'); sum.textContent='JSON'; sum.style.cursor='pointer'; det.appendChild(sum);
+          var pre=document.createElement('pre'); pre.textContent=e.metadata; pre.style.whiteSpace='pre-wrap'; pre.style.wordBreak='break-word'; pre.style.maxWidth='340px'; pre.style.margin='4px 0 0'; det.appendChild(pre);
+          tdMeta.appendChild(det);
+        } else { tdMeta.textContent='—'; }
+        tr.appendChild(tdMeta);
+        tb.appendChild(tr);
+      });
+      table.appendChild(tb);
+      wrap.textContent=''; wrap.appendChild(table);
+    }).catch(function(err){ wrap.textContent=err.message||'Could not load audit log.'; });
+  }
+  var formAudit=document.getElementById('form-audit-filter');
+  if(formAudit) formAudit.addEventListener('submit', function(e){ e.preventDefault(); loadAudit(); });
+  var btnAuditReset=document.getElementById('btn-audit-reset');
+  if(btnAuditReset) btnAuditReset.addEventListener('click', function(){
+    ['au-actor','au-action','au-entity','au-ip','au-from','au-to'].forEach(function(id){ var el=document.getElementById(id); if(el) el.value=''; });
+    loadAudit();
+  });
 
   // initial boot
   boot();
